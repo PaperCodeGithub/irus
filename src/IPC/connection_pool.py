@@ -16,14 +16,12 @@ def send_chunk(conn, data: str):
 
 
 def handle_client(conn, addr):
-    print(f"[IRUS] Connected: {addr}")
 
     try:
         while True:
             data = conn.recv(1024)
 
             if not data:
-                print(f"[IRUS] Disconnected: {addr}")
                 break
 
             prompt = data.decode("utf-8", errors="replace")
@@ -54,7 +52,7 @@ def main():
         server.bind((HOST, PORT))
         server.listen()
 
-        print(f"[IRUS] Listening on {HOST}:{PORT}")
+        print(f"\n[IRUS] Listening on {HOST}:{PORT}")
 
         while True:
             conn, addr = server.accept()
