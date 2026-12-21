@@ -15,6 +15,7 @@ ENGINE_SOURCES = \
     src/core/init/validator.c \
     src/core/init/data_retrieval.c \
     src/core/IPC/connection_manager.c \
+    src/core/utils/formatter.c \
     src/core/utils/json_parser.c \
     src/core/utils/logger.c \
     src/interface/cli.c \
@@ -34,7 +35,9 @@ run: $(ENGINE)
 	./$(ENGINE) --start
 
 server:
-	python3 src/IPC/main.py 127.0.0.1 5050
+	python3 src/IPC/connection_pool.py
 
 clean:
 	rm -rf $(BUILD_DIR)
+	find src -type d -name "__pycache__" -exec rm -rf {} +
+
