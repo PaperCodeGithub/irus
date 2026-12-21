@@ -1,13 +1,23 @@
-#ifndef CONNECTION_MANAGER
-#define CONNECTION_MANAGER
 
-#include <unistd.h>
-#include <arpa/inet.h>
+#ifndef IRUS_CONNECTION_MANAGER_H
+#define IRUS_CONNECTION_MANAGER_H
 
+#include <stddef.h>
 
-int connect_to_server(const char *addr, int port);
-char* send_message(const char *message);
-void close_connection(void) ;
+typedef void (*IRUSStreamCallback)(
+    const char *chunk,
+    size_t length,
+    void *context
+);
 
+int connect_to_server(const char *address, int port);
+
+int send_message(
+    const char *message,
+    IRUSStreamCallback callback,
+    void *context
+);
+
+void close_connection(void);
 
 #endif
