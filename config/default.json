@@ -3,6 +3,6 @@
     "version": "0.1.0",
     "server": {
         "address": "127.0.0.1",
-        "port": 5050
+        "port": 65432
     }
 }
