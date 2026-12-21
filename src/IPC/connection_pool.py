@@ -1,7 +1,12 @@
 import socket
 from model.llm_con import llm_response
+import struct
+
 HOST = "127.0.0.1"
 PORT = 65432
+
+
+
 
 with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
     # Allow immediate port reuse after restarting the script
@@ -21,5 +26,10 @@ with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
                     break
 
                 prompt = data.decode("utf-8", errors="replace")
+                
                 reply = llm_response(prompt)
-                conn.sendall(reply.encode("utf-8"))
+                reply_bytes = reply.encode("utf-8")
+                
+                header = struct.pack("!I", len(reply_bytes))
+                
+                conn.sendall(header + reply_bytes)
