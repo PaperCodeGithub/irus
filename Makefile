@@ -1,4 +1,3 @@
-
 CC = gcc
 
 CFLAGS = -Wall -Wextra -Wpedantic -std=c17 -Isrc
@@ -15,6 +14,7 @@ ENGINE_SOURCES = \
     src/core/init/validator.c \
     src/core/init/data_retrieval.c \
     src/core/IPC/connection_manager.c \
+    src/core/IPC/server/server_launcher.c \
     src/core/utils/formatter.c \
     src/core/utils/json_parser.c \
     src/core/utils/logger.c \
@@ -40,4 +40,3 @@ server:
 clean:
 	rm -rf $(BUILD_DIR)
 	find src -type d -name "__pycache__" -exec rm -rf {} +
-

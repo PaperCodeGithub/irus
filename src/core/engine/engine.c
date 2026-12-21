@@ -43,9 +43,6 @@ int irus_process_command(IRUSCommand command)
         case IRUS_CMD_START:
         {
             char input[256];
-
-            printf("[IRUS] Engine started.\n");
-
             while (1)
             {
                 printf("\n>> ");
@@ -75,24 +72,22 @@ int irus_process_command(IRUSCommand command)
                 }
 
 
+
                 printf("\n");
 
+                
                 int result = send_message(input, format_stream, formatter);
 
                 if (result == 0)
                     result = formatter_finish(formatter);
 
-
                 formatter_destroy(formatter);
-
 
                 if (result != 0)
                 {
                     printf("\n[IRUS] Communication or formatting error.\n");
                     break;
                 }
-
-                printf("\n");
             }
 
             close_connection();
