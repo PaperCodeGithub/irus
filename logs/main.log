@@ -1,0 +1,18 @@
+[2026-12-22 00:20:10] [INFO] TCP socket created.
+[2026-12-22 00:20:10] [ERROR] Socket binding failed.
+[2026-12-22 00:38:29] [INFO] TCP socket created.
+[2026-12-22 00:38:29] [ERROR] Socket binding failed: Address already in use
+[2026-12-22 00:39:27] [INFO] TCP socket created.
+[2026-12-22 00:39:27] [INFO] Bound to 127.0.0.1:5050
+[2026-12-22 00:39:27] [INFO] Server listening.
+[2026-12-22 00:57:39] [INFO] TCP socket created.
+[2026-12-22 00:57:39] [INFO] Bound to 127.0.0.1:5050
+[2026-12-22 00:57:39] [INFO] Server listening.
+[2026-12-22 00:57:46] [INFO] TCP socket created.
+[2026-12-22 00:57:46] [ERROR] Socket binding failed: Address already in use
+[2026-12-22 01:17:16] [INFO] Server listening on 127.0.0.1:5050
+[2026-12-22 01:17:19] [INFO] Server stopped. Resources released.
+[2026-12-22 01:17:22] [INFO] Server listening on 127.0.0.1:5050
+[2026-12-22 01:17:24] [INFO] Server stopped. Resources released.
+[2026-12-22 01:18:16] [INFO] Server listening on 127.0.0.1:5050
+[2026-12-22 01:18:18] [INFO] Server stopped. Resources released.
