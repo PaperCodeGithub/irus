@@ -14,10 +14,13 @@ ENGINE_SOURCES = \
     src/core/init/config.c \
     src/core/init/validator.c \
     src/core/init/data_retrieval.c \
+    src/core/IPC/connection_manager.c \
     src/core/utils/json_parser.c \
     src/core/utils/logger.c \
     src/interface/cli.c \
     src/interface/slide.c
+
+.PHONY: all run clean server
 
 all: $(ENGINE)
 
@@ -30,7 +33,8 @@ $(ENGINE): $(ENGINE_SOURCES) | $(BUILD_DIR)
 run: $(ENGINE)
 	./$(ENGINE) --start
 
+server:
+	python3 src/IPC/main.py 127.0.0.1 5050
+
 clean:
 	rm -rf $(BUILD_DIR)
-
-.PHONY: all run clean

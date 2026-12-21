@@ -28,20 +28,15 @@ int irus_process_command(IRUSCommand command)
 
                 input[strcspn(input, "\n")] = '\0';
 
-                if (strcmp(input, "exit") == 0)
+                if (strcmp(input, "/exit") == 0)
                 {
+                    close_connection();
                     printf("IRUS shutting down.\n");
                     break;
-                }
-                else if (strcmp(input, "help") == 0)
+                } 
+                else 
                 {
-                    printf("Available commands:\n");
-                    printf("  help       Show available commands\n");
-                    printf("  exit       Exit IRUS\n");
-                }
-                else
-                {
-                    printf("Unknown command: %s\n", input);
+                    printf("\n%s", send_message(input));
                 }
             }
 
