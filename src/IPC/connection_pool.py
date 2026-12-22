@@ -61,23 +61,13 @@ def handle_client(conn, addr, memory):
 
             try:
                 history = memory.get_context()
-                print("\n[DEBUG] Retrieved conversation history:")
-
-                for message in history:
-                    print(f"[{message['role']}] {message['content']}")
-
-                print()
+                
             except Exception as error:
                 traceback.print_exc()
                 print(f"[IRUS] Error: {error}", flush=True)
                 return
 
             memory.save_conv("user", prompt)
-            print("[DEBUG] Hot Memory:")
-
-            with memory.hot_memory.condition:
-                for message in memory.hot_memory.messages:
-                    print(message)
 
             response = ""
 
