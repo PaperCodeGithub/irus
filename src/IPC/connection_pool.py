@@ -1,3 +1,4 @@
+import traceback
 import sys
 from pathlib import Path
 
@@ -7,11 +8,10 @@ import threading
 import json
 import socket
 import struct
-from memory.memory_engine import MemoryEngine
-from memory.hot_memory import HotMemory
-from memory.persistence_worker import PersistenceWorker
 
+from memory.memory_engine import MemoryEngine
 from model.llm_con import llm_response
+
 
 HOST = "127.0.0.1"
 PORT = 65432
@@ -22,6 +22,7 @@ def send_chunk(conn, data: str):
     header = struct.pack("!I", len(payload))
 
     conn.sendall(header + payload)
+
 
 def recv_exact(conn, length):
     data = b""
@@ -36,7 +37,9 @@ def recv_exact(conn, length):
 
     return data
 
-def handle_client(conn, addr, session_id, hot_memory, memory):
+
+def handle_client(conn, addr, memory):
+
     try:
         while True:
             header = recv_exact(conn, 4)
@@ -55,10 +58,27 @@ def handle_client(conn, addr, session_id, hot_memory, memory):
                 continue
 
             prompt = data.decode("utf-8", errors="replace")
-            
-            history = memory.get_full_context(session_id, hot_memory)
-            hot_memory.add_message("user", prompt)
-            
+
+            try:
+                history = memory.get_context()
+                print("\n[DEBUG] Retrieved conversation history:")
+
+                for message in history:
+                    print(f"[{message['role']}] {message['content']}")
+
+                print()
+            except Exception as error:
+                traceback.print_exc()
+                print(f"[IRUS] Error: {error}", flush=True)
+                return
+
+            memory.save_conv("user", prompt)
+            print("[DEBUG] Hot Memory:")
+
+            with memory.hot_memory.condition:
+                for message in memory.hot_memory.messages:
+                    print(message)
+
             response = ""
 
             try:
@@ -66,7 +86,8 @@ def handle_client(conn, addr, session_id, hot_memory, memory):
                     response += token
                     send_chunk(conn, token)
 
-                hot_memory.add_message("assistant", response)
+                memory.save_conv("assistant", response)
+
                 send_chunk(conn, "")
 
             except Exception as error:
@@ -81,11 +102,52 @@ def handle_client(conn, addr, session_id, hot_memory, memory):
     finally:
         conn.close()
 
-def start_memory_monitor(hot_memory):
+def main():
+
+    try:
+        memory = MemoryEngine()
+        memory.initialize_conv(database_name="conversations.db", table_name="personal_conv")
+    except Exception as error:
+        traceback.print_exc()
+        print(f"[IRUS] Error: {error}", flush=True)
+
+    start_memory_monitor(memory)
+
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
+
+            server.setsockopt(
+                socket.SOL_SOCKET,
+                socket.SO_REUSEADDR,
+                1
+            )
+
+            server.bind((HOST, PORT))
+            server.listen()
+
+            print(f"\n[IRUS] Listening on {HOST}:{PORT}")
+
+            while True:
+                conn, addr = server.accept()
+
+                handle_client(conn, addr, memory)
+
+    finally:
+        memory.close()
+
+# You need this method only to test hot-memory storage
+
+def start_memory_monitor(memory):
 
     def monitor():
+
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
-            server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            server.setsockopt(
+                socket.SOL_SOCKET,
+                socket.SO_REUSEADDR,
+                1
+            )
+
             server.bind(("127.0.0.1", 65433))
             server.listen()
 
@@ -95,8 +157,8 @@ def start_memory_monitor(hot_memory):
                 conn, addr = server.accept()
 
                 with conn:
-                    with hot_memory.condition:
-                        messages = list(hot_memory.messages)
+                    with memory.hot_memory.condition:
+                        messages = list(memory.hot_memory.messages)
 
                     payload = json.dumps(messages).encode("utf-8")
                     conn.sendall(payload)
@@ -104,35 +166,6 @@ def start_memory_monitor(hot_memory):
     thread = threading.Thread(target=monitor, daemon=True)
     thread.start()
 
-
-def main():
-    memory = MemoryEngine()
-    memory.initialize()
-    
-    session_id = memory.create_session()
-
-    hot_memory = HotMemory(session_id)
-
-    persistence = PersistenceWorker(hot_memory)
-    persistence.start()
-
-    start_memory_monitor(hot_memory)
-
-    try:
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
-            server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            server.bind((HOST, PORT))
-            server.listen()
-
-            print(f"\n[IRUS] Listening on {HOST}:{PORT}")
-
-            while True:
-                conn, addr = server.accept()
-                handle_client(conn, addr, session_id, hot_memory, memory)
-
-    finally:
-        persistence.stop()
-        server.close()
 
 
 if __name__ == "__main__":
