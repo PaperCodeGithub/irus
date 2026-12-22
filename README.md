@@ -122,37 +122,80 @@ This design allows conversation processing and database persistence to operate i
 ## Project Structure
 
 ```text
-IRUS/
-│
-├── src/
-│   ├── main.c
-│   │
-│   ├── core/
-│   │   ├── engine/
-│   │   ├── IPC/
-│   │   └── utils/
-│   │
-│   ├── IPC/
-│   │   └── connection_pool.py
-│   │
-│   ├── memory/
-│   │   ├── memory_engine.py
-│   │   ├── hot_memory.py
-│   │   ├── persistence_worker.py
-│   │   └── utils/
-│   │       └── conv_manager.py
-│   │
-│   └── model/
-│       └── llm_con.py
-│
-├── data/
-│   └── conversations.db
-│
-├── build/
-│   └── irus
-│
+IRUS
+├── build
+│   └── irus
+├── CMakeLists.txt
+├── config
+│   └── default.json
+├── logs
+│   ├── main.log
+│   └── server.log
 ├── Makefile
-└── README.md
+├── README.md
+├── src
+│   ├── core
+│   │   ├── commands
+│   │   │   ├── command.c
+│   │   │   └── command.h
+│   │   ├── engine
+│   │   │   ├── engine.c
+│   │   │   └── engine.h
+│   │   ├── init
+│   │   │   ├── config.c
+│   │   │   ├── config.h
+│   │   │   ├── data_retrieval.c
+│   │   │   ├── data_retrieval.h
+│   │   │   ├── validator.c
+│   │   │   └── validator.h
+│   │   ├── IPC
+│   │   │   ├── connection_manager.c
+│   │   │   ├── connection_manager.h
+│   │   │   └── server
+│   │   │       ├── server_launcher.c
+│   │   │       └── server_launcher.h
+│   │   └── utils
+│   │       ├── formatter.c
+│   │       ├── formatter_config.h
+│   │       ├── formatter.h
+│   │       ├── json_parser.c
+│   │       ├── json_parser.h
+│   │       ├── logger.c
+│   │       └── logger.h
+│   ├── interface
+│   │   ├── cli.c
+│   │   └── slide.c
+│   ├── IPC
+│   │   ├── connection_pool.py
+│   │   └── model
+│   │       ├── llm_con.py
+│   │       └── __pycache__
+│   │           └── llm_con.cpython-313.pyc
+│   ├── main.c
+│   └── memory
+│       ├── hot_memory.py
+│       ├── __init__.py
+│       ├── memory_engine.py
+│       ├── persistence_worker.py
+│       ├── __pycache__
+│       │   ├── hot_memory.cpython-313.pyc
+│       │   ├── __init__.cpython-313.pyc
+│       │   ├── memory_engine.cpython-313.pyc
+│       │   └── persistence_worker.cpython-313.pyc
+│       └── utils
+│           ├── conv_manager.py
+│           └── __pycache__
+│               └── conv_manager.cpython-313.pyc
+└── tests
+    ├── test_hot_memory.py
+    └── unit
+        ├── __pycache__
+        │   ├── test_persistence.cpython-313.pyc
+        │   └── test_persistence.cpython-313-pytest-9.0.2.pyc
+        └── test_persistence.py
+
+23 directories, 48 files
+
 ```
 
 *The structure above represents the current architectural organization; individual files and directories may evolve during development.*
