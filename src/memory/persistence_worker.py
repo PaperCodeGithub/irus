@@ -2,65 +2,59 @@ import threading
 import sqlite3
 import time
 
+from memory.utils.conv_manager import ConvManager
+
+
 class PersistenceWorker:
 
-    def __init__(self, hot_memory, database_path="data/conv.db"):
+    def __init__(self, hot_memory, database_path, table_name):
         self.hot_memory = hot_memory
         self.database_path = database_path
+        self.table_name = table_name
+
         self.worker_thread = None
         self.running = False
 
     def _worker(self):
-        db = sqlite3.connect(self.database_path)
+        conv = ConvManager(self.database_path)
+        conv.initialize()
 
-        db.execute("""
-            CREATE TABLE IF NOT EXISTS conversations (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                session_id TEXT NOT NULL,
-                role TEXT NOT NULL,
-                content TEXT NOT NULL,
-                timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
-            )
-        """)
-        db.commit()
+        if not conv.table_exists(self.table_name):
+            conv.create_table(self.table_name)
 
-        while True:
-            with self.hot_memory.condition:
-                while not self.hot_memory.messages and self.running:
-                    self.hot_memory.condition.wait()
-
-                if not self.hot_memory.messages and not self.running:
-                    break
-
-                message = self.hot_memory.messages[0]
-
-            try:
+        try:
+            while True:
                 with self.hot_memory.condition:
+
+                    while not self.hot_memory.messages and self.running:
+                        self.hot_memory.condition.wait()
+
+                    if not self.hot_memory.messages and not self.running:
+                        break
 
                     message = self.hot_memory.messages[0]
 
-                    db.execute(
-                        """
-                        INSERT INTO conversations
-                        (session_id, role, content)
-                        VALUES (?, ?, ?)
-                        """,
-                        (
+                    try:
+                        conv.store_message(
+                            self.table_name,
                             message["session_id"],
                             message["role"],
                             message["content"]
                         )
-                    )
 
-                    db.commit()
-                    self.hot_memory.messages.popleft()
+                        self.hot_memory.messages.popleft()
 
-            except sqlite3.Error as error:
-                db.rollback()
-                print(f"[IRUS] Persistence error: {error}", flush=True)
-                time.sleep(1)
+                    except sqlite3.Error as error:
+                        print(
+                            f"[IRUS] Persistence error: {error}",
+                            flush=True
+                        )
 
-        db.close()
+                if self.hot_memory.messages:
+                    time.sleep(1)
+
+        finally:
+            conv.close()
 
     def start(self):
         self.running = True

@@ -1,102 +1,75 @@
-import sqlite3
 import uuid
 import os
 
+from memory.utils.conv_manager import ConvManager
+from memory.hot_memory import HotMemory
+from memory.persistence_worker import PersistenceWorker
+
 class MemoryEngine:
 
-    def __init__(self, database_path="data/conv.db"):
-        self.database_path = database_path
-        self.db = None
+    def __init__(self, root_dir="data"):
+        self.root_dir = root_dir        
+        self.session_id = str(uuid.uuid4())
 
-    def initialize(self):
-        os.makedirs(os.path.dirname(self.database_path), exist_ok=True)
+        self.hot_memory = None
+        self.persistence = None
+        self.database_path = None
+        self.table_name = None      
 
-        self.db = sqlite3.connect(self.database_path)
-        self.create_tables()
+        os.makedirs(self.root_dir, exist_ok=True)
 
-    def create_tables(self):
-        self.db.executescript("""
-            CREATE TABLE IF NOT EXISTS conversations (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                session_id TEXT NOT NULL,
-                role TEXT NOT NULL,
-                content TEXT NOT NULL,
-                timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
-            );
-        """)
+    def initialize_conv(self, database_name, table_name):
+        self.hot_memory = HotMemory(self.session_id)
+        self.database_path = f"{self.root_dir}/{database_name}"
+        self.table_name = table_name
+        self.persistence = PersistenceWorker(self.hot_memory, f"{self.root_dir}/{database_name}", table_name)
+        self.persistence.start()
+        
+    def save_conv(self, role, content):
+        self.hot_memory.add_message(role, content)
 
-        self.db.commit()
+    def get_context(self):
+        if self.hot_memory is None:
+            raise RuntimeError("Conversation is not initialized")
 
-    def store_message(self, session_id, role, content):
-        self.db.execute(
-            """
-            INSERT INTO conversations (session_id, role, content)
-            VALUES (?, ?, ?)
-            """,
-            (session_id, role, content)
-        )
+        conv = ConvManager(self.database_path)
+        conv.initialize()
 
-        self.db.commit()
+        try:
+            with self.hot_memory.condition:
 
-    def get_history(self, session_id):
-        cursor = self.db.execute(
-            """
-            SELECT role, content, timestamp
-            FROM conversations
-            WHERE session_id = ?
-            ORDER BY id ASC
-            """,
-            (session_id,)
-        )
+                if not conv.table_exists(self.table_name):
+                    db_history = []
+                else:
+                    db_history = conv.get_history(
+                        self.table_name,
+                        self.session_id
+                    )
 
-        rows = cursor.fetchall()
-        cursor.close()
+                hot_history = [
+                    {
+                        "role": message["role"],
+                        "content": message["content"]
+                    }
+                    for message in self.hot_memory.messages
+                    if message["session_id"] == self.session_id
+                ]
 
-        return [
-            {
-                "role": row[0],
-                "content": row[1],
-                "timestamp": row[2]
-            }
-            for row in rows
-        ]
+                return [
+                    {
+                        "role": message["role"],
+                        "content": message["content"]
+                    }
+                    for message in db_history
+                ] + hot_history
 
-
-    def get_full_context(self, session_id, hot_memory):
-        with hot_memory.condition:
-
-            cursor = self.db.execute(
-                """
-                SELECT role, content
-                FROM conversations
-                WHERE session_id = ?
-                ORDER BY id ASC
-                """,
-                (session_id,)
-            )
-
-            db_history = [
-                {
-                    "role": row[0],
-                    "content": row[1]
-                }
-                for row in cursor.fetchall()
-            ]
-
-            hot_history = [
-                {
-                    "role": message["role"],
-                    "content": message["content"]
-                }
-                for message in hot_memory.messages
-            ]
-
-            return db_history + hot_history
-
-    def create_session(self):
-        return str(uuid.uuid4())
+        finally:
+            conv.close()
 
     def close(self):
-        if self.db is not None:
-            self.db.close()
-            self.db = None
+
+        if self.persistence is not None:
+            self.persistence.stop()
+            self.persistence = None
+
+        self.hot_memory = None
