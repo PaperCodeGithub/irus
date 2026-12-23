@@ -71,8 +71,6 @@ int irus_process_command(IRUSCommand command)
                     break;
                 }
 
-
-
                 printf("\n");
 
                 
