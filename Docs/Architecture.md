@@ -1,112 +1,1498 @@
-# IRUS — Complete Project Context & Architecture Guide
+# IRUS — Architecture & System Design
 
-You are working with **IRUS (Integrated Runtime for Universal Services)**, a project currently under active development.
+**IRUS (Integrated Runtime for Universal Services)**
 
-This document provides the architectural context, existing implementation details, component responsibilities, communication workflows, design decisions, and future direction of the project.
+IRUS is a modular AI runtime built around a native C runtime and a service-oriented backend architecture. It is designed to coordinate language models, memory systems, external tools, and other services through a unified runtime.
 
-Read this document carefully before proposing architectural changes or modifying source code.
+This document describes the system architecture, process lifecycle, component responsibilities, communication protocols, memory design, and planned architectural direction of IRUS.
 
-Your responsibility is to understand the existing implementation, preserve the developer's architectural intentions, and help evolve IRUS incrementally.
+It distinguishes between the **current implementation** and the **planned architecture** so that developers can understand what exists today and what is intended to be developed.
 
 ---
 
-# 1. Project Overview
+# 1. Architectural Overview
 
-## What is IRUS?
+## 1.1 Design Philosophy
 
-IRUS stands for **Integrated Runtime for Universal Services**.
+IRUS is designed around a native runtime that coordinates independent capabilities.
 
-It is a modular AI runtime designed to coordinate language models, memory systems, external tools, and other services through a unified native runtime.
+The fundamental architectural principle is:
 
-The native runtime is written in C (C17), while the current AI backend is written in Python.
+**The runtime controls execution; specialized services provide capabilities.**
 
-The fundamental design philosophy is to make C responsible for runtime-level orchestration and infrastructure, while allowing specialized services to provide capabilities such as LLM inference and persistent memory.
+The native runtime is written in C (C17), while the current backend uses Python for language model integration and conversation memory.
 
-IRUS is not intended to be merely a terminal interface around Ollama.
+The architecture separates responsibilities into distinct components:
 
-Its long-term vision is to become a general-purpose AI runtime capable of:
+- **C Runtime:** Application lifecycle and execution orchestration.
+- **LLM Backend:** Language model inference.
+- **Memory Engine:** Conversation context and persistence.
+- **MCP Engine (planned):** Tool discovery, authorization, and execution.
+- **MCP Servers (planned):** Independent providers of external capabilities.
+- **Formatter:** Converts model-generated text into terminal-friendly output.
 
-- Running and coordinating AI agents.
-- Connecting to multiple language models.
-- Managing external tools through MCP.
-- Providing persistent and contextual memory.
-- Inspecting and interacting with local codebases.
-- Managing filesystem, Git, terminal, and other services.
-- Enforcing security and authorization centrally.
-- Supporting different interfaces, including CLI and future graphical interfaces.
-- Running continuously as a background runtime 24/7
-- Actively sends proactive notifications depending on circumstance
+The long-term goal is to make the runtime independent of any particular language model, inference provider, or external tool implementation.
 
-## Core technologies
+## 1.2 Technology Stack
 
-| Technology | Responsibility |
+| Technology | Purpose |
 |---|---|
-| C17 | Native runtime and core orchestration |
-| Python | Current LLM and memory backend |
-| TCP sockets | C-to-Python IPC |
+| C17 | Native runtime |
+| Python | Current backend services |
+| TCP sockets | Inter-process communication |
 | Ollama | Local LLM inference |
-| SQLite | Conversation persistence |
-| cJSON | C-side JSON parsing |
+| SQLite | Persistent conversation storage |
+| cJSON | C-side JSON processing |
 | GCC | C compilation |
 | GNU Make | Build system |
-
-Current development targets Linux and uses POSIX APIs.
+| POSIX APIs | Process and socket management |
 
 ---
 
-# 2. Fundamental Architectural Philosophy
+# 2. Process Architecture
 
-There are several important principles that should guide all architectural decisions.
+## 2.1 Current Architecture
 
-### 2.1 C is the native runtime
+IRUS currently runs as two processes.
 
-The C runtime is intended to own the fundamental execution and orchestration responsibilities of IRUS.
+1. **C Runtime:** The main application process.
+2. **Python Backend:** Handles LLM integration and conversation memory.
 
-It should not become dependent on Python to decide how the runtime operates.
+The C runtime launches the Python backend as a child process and establishes a TCP connection with it.
 
-### 2.2 Python is a service provider
+```text
++--------------------------------------+
+|             IRUS Runtime             |
+|                                      |
+|  main.c                              |
+|    |                                 |
+|    +-- Configuration                 |
+|    +-- Process Manager               |
+|    +-- Runtime Engine                |
+|    +-- Connection Manager            |
+|    +-- Formatter                    |
+|                                      |
++------------------+-------------------+
+                   |
+                   | TCP / IPC
+                   |
++------------------+-------------------+
+|            Python Backend            |
+|                                      |
+|  Connection Pool                     |
+|    |                                 |
+|    +-- Memory Engine                 |
+|    |      |                          |
+|    |      +-- HotMemory              |
+|    |      +-- PersistenceWorker      |
+|    |      +-- ConvManager            |
+|    |                                 |
+|    +-- LLM Integration               |
+|             |                        |
++-------------+------------------------+
+              |
+              v
+           Ollama
+```
 
-The current Python backend provides:
+The C runtime owns the application's lifecycle. Python provides the current inference and memory services.
 
-- LLM inference.
-- Model-specific integration.
+## 2.2 Startup Lifecycle
+
+The entry point is:
+
+`src/main.c`
+
+The runtime follows this sequence:
+
+```text
+User launches IRUS
+        |
+        v
+      main.c
+        |
+        v
+ Load configuration
+        |
+        v
+ Validate command
+        |
+        v
+ Launch Python backend
+        |
+        v
+ Wait for backend readiness
+        |
+        v
+ Establish TCP connection
+        |
+        v
+ Start runtime interaction
+        |
+        v
+ Handle user requests
+        |
+        v
+ Shutdown
+        |
+        +---- Close TCP connection
+        |
+        +---- Stop Python process
+        |
+        +---- Release configuration
+```
+
+### Process initialization
+
+The C runtime uses POSIX process management:
+
+- `fork()` creates the child process.
+- `execlp()` launches the Python backend.
+- `waitpid()` monitors and reaps the child process.
+- `kill()` sends a termination signal.
+- `SIGTERM` is used during normal shutdown.
+
+The implementation is located in:
+
+`src/core/IPC/server/server_launcher.c`
+
+The process information is maintained through:
+
+```c
+typedef struct
+{
+    pid_t pid;
+    int running;
+} IRUSServerProcess;
+```
+
+The launcher exposes three primary operations:
+
+```c
+int irus_server_start(
+    IRUSServerProcess *server,
+    const char *python_path,
+    const char *server_script
+);
+
+int irus_server_wait(
+    IRUSServerProcess *server,
+    const char *address,
+    int port,
+    int timeout_seconds
+);
+
+void irus_server_stop(IRUSServerProcess *server);
+```
+
+The readiness check currently attempts a TCP connection to determine whether the Python backend is listening.
+
+---
+
+# 3. Inter-Process Communication (IPC)
+
+## 3.1 Connection Architecture
+
+The C runtime and Python backend communicate through a TCP connection.
+
+Current endpoint:
+
+| Property | Value |
+|---|---|
+| Host | `127.0.0.1` |
+| Port | `65432` |
+| Protocol | TCP |
+| Direction | Bidirectional |
+| Current connection model | Persistent connection |
+
+The address and port are configurable through:
+
+`config/default.json`
+
+```json
+{
+    "server": {
+        "address": "127.0.0.1",
+        "port": 65432
+    }
+}
+```
+
+## 3.2 Message Framing
+
+TCP does not preserve application message boundaries. Therefore, IRUS uses explicit length-prefixed framing.
+
+Every message consists of:
+
+```text
++-------------------------+----------------------+
+| 4-byte payload length   | Payload              |
++-------------------------+----------------------+
+```
+
+The length is an unsigned 32-bit integer transmitted in network byte order.
+
+### C implementation
+
+```c
+uint32_t net_length = htonl((uint32_t)message_length);
+
+send_all(
+    client_sock,
+    &net_length,
+    sizeof(net_length)
+);
+
+send_all(
+    client_sock,
+    message,
+    message_length
+);
+```
+
+### Python implementation
+
+```python
+def send_chunk(conn, data: str):
+    payload = data.encode("utf-8")
+    header = struct.pack("!I", len(payload))
+
+    conn.sendall(header + payload)
+```
+
+Both implementations use exact-length read/write loops to handle partial TCP operations.
+
+## 3.3 Streaming Responses
+
+The current IPC protocol supports streaming model output.
+
+Python sends individual response chunks as length-prefixed frames.
+
+The C runtime receives each frame and forwards its payload through a callback.
+
+A zero-length frame indicates the end of the current response.
+
+```text
+Python Backend
+      |
+      | Response chunk 1
+      v
+   TCP Frame
+      |
+      v
+   C Runtime
+      |
+      v
+   Callback
+      |
+      v
+   Formatter
+
+      ...
+
+Python Backend
+      |
+      | Zero-length frame
+      v
+ End of response
+```
+
+### C callback interface
+
+Defined in:
+
+`src/core/IPC/connection_manager.h`
+
+```c
+typedef void (*IRUSStreamCallback)(
+    const char *chunk,
+    size_t length,
+    void *context
+);
+```
+
+The current connection manager exposes:
+
+```c
+int connect_to_server(
+    const char *address,
+    int port
+);
+
+int send_message(
+    const char *message,
+    IRUSStreamCallback callback,
+    void *context
+);
+
+void close_connection(void);
+```
+
+The current implementation has a maximum incoming frame size of 1 MiB.
+
+### Current protocol limitations
+
+The existing protocol is designed for text-based request/response streaming.
+
+It does not yet define:
+
+- Structured model events.
+- Tool-call messages.
+- Turn identifiers.
+- Tool-result delivery.
+- Cancellation messages.
+- Typed control events.
+
+These are required for the future agent architecture described later in this document.
+
+---
+
+# 4. C Runtime Architecture
+
+The native runtime is responsible for application initialization, process management, terminal interaction, communication, and output processing.
+
+Source directory:
+
+`src/core/`
+
+## 4.1 Main Entry Point
+
+**Location:** `src/main.c`
+
+Responsibilities:
+
+- Initialize configuration.
+- Validate command-line arguments.
+- Launch the Python backend.
+- Wait for backend readiness.
+- Establish the TCP connection.
+- Start the runtime engine.
+- Handle application shutdown.
+- Release allocated resources.
+
+The entry point coordinates the major components but does not implement their internal functionality.
+
+## 4.2 Command Manager
+
+**Location:** `src/core/commands/`
+
+Files:
+
+- `command.c`
+- `command.h`
+
+The command manager validates the initial command-line arguments and identifies the requested operation.
+
+Current command enum:
+
+```c
+typedef enum
+{
+    IRUS_CMD_INVALID,
+    IRUS_CMD_EXIT,
+    IRUS_CMD_CONFIG,
+    IRUS_CMD_START
+} IRUSCommand;
+```
+
+Currently recognized commands:
+
+```text
+--config
+exit
+--start
+```
+
+## 4.3 Runtime Engine
+
+**Location:** `src/core/engine/`
+
+Files:
+
+- `engine.c`
+- `engine.h`
+
+The current runtime engine manages the interactive terminal loop.
+
+Its responsibilities include:
+
+- Reading user input.
+- Handling `/exit`.
+- Creating the output formatter.
+- Sending user messages to the backend.
+- Receiving streamed response chunks.
+- Forwarding response chunks to the formatter.
+- Completing and destroying the formatter.
+
+### Current request flow
+
+```c
+IRUSFormatter *formatter =
+    formatter_create(terminal_output, NULL);
+
+if (formatter == NULL)
+{
+    printf("[IRUS] Formatter initialization failed.\n");
+    break;
+}
+
+int result = send_message(
+    input,
+    format_stream,
+    formatter
+);
+
+if (result == 0)
+    result = formatter_finish(formatter);
+
+formatter_destroy(formatter);
+```
+
+The current engine is a synchronous request/response coordinator.
+
+It does not yet implement an agent loop or MCP orchestration.
+
+The planned architecture will extend its responsibilities.
+
+## 4.4 Connection Manager
+
+**Location:** `src/core/IPC/`
+
+Files:
+
+- `connection_manager.c`
+- `connection_manager.h`
+
+Responsibilities:
+
+- Establish the backend connection.
+- Send framed requests.
+- Receive framed response data.
+- Handle partial socket reads and writes.
+- Deliver response chunks through callbacks.
+- Detect response termination.
+
+The connection manager should remain independent of terminal formatting and tool execution.
+
+Its responsibility is communication, not interpretation of application-level actions.
+
+## 4.5 Formatter
+
+**Location:** `src/core/utils/`
+
+Files:
+
+- `formatter.c`
+- `formatter.h`
+- `formatter_config.h`
+
+The formatter processes streamed model output and converts it into terminal-friendly text.
+
+Supported formatting includes:
+
+- Bold and italic text.
+- Underline and strikethrough.
+- Headings.
+- Lists.
+- Tables.
+- Links.
+- Inline code.
+- Code blocks.
+- Syntax highlighting.
+- Mathematical expressions.
+- ANSI terminal styling.
+
+### Output pipeline
+
+```text
+Python LLM Response
+        |
+        v
+Connection Manager
+        |
+        v
+format_stream()
+        |
+        v
+formatter_write()
+        |
+        v
+terminal_output()
+        |
+        v
+fwrite()
+        |
+        v
+Terminal
+```
+
+The actual terminal output callback is:
+
+```c
+static void terminal_output(
+    const char *output,
+    size_t length,
+    void *context
+)
+{
+    (void)context;
+
+    fwrite(output, 1, length, stdout);
+    fflush(stdout);
+}
+```
+
+### Architectural boundary
+
+The formatter is exclusively responsible for user-facing text presentation.
+
+It must not interpret or execute MCP tool calls, process internal control messages, or manage runtime orchestration.
+
+## 4.6 Configuration Manager
+
+**Location:** `src/core/init/`
+
+Files:
+
+- `config.c`
+- `config.h`
+- `validator.c`
+- `validator.h`
+- `data_retrieval.c`
+- `data_retrieval.h`
+
+Responsibilities:
+
+- Load application configuration.
+- Parse JSON configuration.
+- Validate configuration structures.
+- Retrieve configuration values.
+
+Configuration currently includes:
+
+- Application name.
+- Application version.
+- Backend address.
+- Backend port.
+- Formatter options.
+
+The configuration file is:
+
+`config/default.json`
+
+The project uses cJSON for parsing.
+
+## 4.7 JSON Parser
+
+**Location:** `src/core/utils/`
+
+Files:
+
+- `json_parser.c`
+- `json_parser.h`
+
+The JSON parser provides a small abstraction around cJSON.
+
+```c
+cJSON *irus_json_parse(const char *data)
+{
+    if (data == NULL)
+        return NULL;
+
+    cJSON *json = cJSON_Parse(data);
+
+    if (json == NULL)
+        return NULL;
+
+    return json;
+}
+```
+
+This component can also support future structured IPC message parsing.
+
+## 4.8 Logger
+
+**Location:** `src/core/utils/`
+
+Files:
+
+- `logger.c`
+- `logger.h`
+
+The logger provides centralized logging for runtime subsystems.
+
+Current modules include:
+
+- MAIN
+- CONFIG
+- VALIDATION
+- ENGINE
+- CLI
+- SERVER
+- RECOVERY
+- IPC
+
+Log levels:
+
+- DEBUG
+- INFO
+- WARNING
+- ERROR
+
+### Logging architecture
+
+`main.log` is the master log.
+
+Every event should be recorded in the master log and in the corresponding subsystem log.
+
+For example:
+
+```text
+logs/
+├── main.log
+├── config.log
+├── validation.log
+├── engine.log
+├── cli.log
+├── server.log
+├── recovery.log
+└── ipc.log
+```
+
+The logger creates the `logs/` directory when necessary.
+
+---
+
+# 5. Python Backend Architecture
+
+The Python backend currently provides model integration and conversation processing.
+
+Source directory:
+
+`src/IPC/`
+
+## 5.1 Connection Pool
+
+**Location:** `src/IPC/connection_pool.py`
+
+Despite its name, the current implementation processes accepted connections sequentially. It does not yet implement a concurrent connection pool.
+
+Responsibilities:
+
+- Create the TCP listening socket.
+- Accept C runtime connections.
+- Read length-prefixed requests.
+- Retrieve conversation history.
+- Save incoming user messages.
+- Invoke the LLM integration.
+- Stream model output to C.
+- Save completed assistant responses.
+
+### Current request workflow
+
+```text
+C Runtime
+    |
+    v
+TCP Request
+    |
+    v
+Connection Pool
+    |
+    v
+Read User Prompt
+    |
+    v
+MemoryEngine.get_context()
+    |
+    v
+MemoryEngine.save_conv("user", prompt)
+    |
+    v
+llm_response()
+    |
+    v
+Stream Generated Text
+    |
+    v
+Send TCP Frames
+    |
+    v
+MemoryEngine.save_conv("assistant", response)
+    |
+    v
+Send End-of-Response Frame
+```
+
+The current implementation retrieves history before adding the current prompt to HotMemory.
+
+This is intentional because the LLM function receives the current prompt separately.
+
+## 5.2 LLM Integration
+
+**Location:** `src/IPC/model/llm_con.py`
+
+The current model integration uses the Ollama Python package.
+
+Default model:
+
+```python
+qwen3.5:4b
+```
+
+The current implementation:
+
+```python
+import ollama
+
+
+def llm_response(
+    text: str,
+    history: list = None,
+    model: str = "qwen3.5:4b"
+):
+    clean_text = text.strip()
+
+    context = ""
+
+    if history:
+        for message in history:
+            role = message["role"].upper()
+            content = message["content"]
+
+            context += f"{role}: {content}\n"
+
+    context += f"USER: {clean_text}\nASSISTANT:"
+
+    if not clean_text:
+        return
+
+    use_think = False
+
+    if clean_text.startswith("/think"):
+        use_think = True
+        clean_text = clean_text.removeprefix("/think").strip()
+
+    stream = ollama.generate(
+        model=model,
+        prompt=context,
+        think=use_think,
+        keep_alive=-1,
+        stream=True
+    )
+
+    for chunk in stream:
+        token = chunk["response"]
+
+        if token:
+            yield token
+```
+
+### Current responsibilities
+
+- Construct the model context.
+- Include conversation history.
+- Send prompts to Ollama.
+- Stream generated text.
+- Support the `/think` prefix.
+
+### Current limitations
+
+The implementation currently uses Ollama's text-generation interface.
+
+It does not yet implement:
+
+- Structured tool calling.
+- MCP integration.
+- Typed model events.
+- Agent-loop orchestration.
+- Tool-result continuation.
+
+These capabilities belong to the planned architecture.
+
+---
+
+# 6. Conversation Memory Architecture
+
+The memory subsystem is implemented in Python.
+
+Source directory:
+
+`src/memory/`
+
+```text
+memory/
+├── __init__.py
+├── hot_memory.py
+├── memory_engine.py
+├── persistence_worker.py
+└── utils/
+    └── conv_manager.py
+```
+
+## 6.1 Core Design
+
+IRUS uses two storage layers:
+
+1. HotMemory — unpersisted messages.
+2. SQLite — persisted conversation history.
+
+The fundamental relationship is:
+
+**HotMemory + SQLite = Full Conversation Context**
+
+HotMemory acts as an unbounded buffer between incoming conversation processing and persistent database storage.
+
+A background worker transfers messages from HotMemory into SQLite.
+
+## 6.2 HotMemory
+
+**Location:** `src/memory/hot_memory.py`
+
+HotMemory uses a thread-safe `collections.deque`.
+
+```python
+from collections import deque
+import threading
+
+
+class HotMemory:
+
+    def __init__(self, session_id):
+        self.session_id = session_id
+        self.messages = deque()
+        self.condition = threading.Condition()
+
+    def add_message(self, role, content):
+
+        with self.condition:
+            self.messages.append({
+                "session_id": self.session_id,
+                "role": role,
+                "content": content
+            })
+
+            self.condition.notify()
+```
+
+### Responsibilities
+
+- Hold messages awaiting persistence.
+- Preserve insertion order.
+- Provide synchronized access.
+- Notify the persistence worker when messages arrive.
+
+### Design decisions
+
+- HotMemory has no maximum capacity.
+- Messages are not discarded due to buffer limits.
+- The persistence worker always processes the oldest message.
+- A message remains in HotMemory until its database write succeeds.
+- There is no separate write queue.
+
+HotMemory itself is the persistence worker's work queue.
+
+## 6.3 PersistenceWorker
+
+**Location:** `src/memory/persistence_worker.py`
+
+PersistenceWorker runs in a background Python thread.
+
+Its responsibilities:
+
+1. Wait for messages in HotMemory.
+2. Select the oldest message.
+3. Write it to SQLite.
+4. Commit the database transaction.
+5. Remove the message from HotMemory only after successful persistence.
+6. Retain the message when persistence fails.
+
+Core implementation:
+
+```python
+with self.hot_memory.condition:
+
+    while not self.hot_memory.messages and self.running:
+        self.hot_memory.condition.wait()
+
+    if not self.hot_memory.messages and not self.running:
+        break
+
+    message = self.hot_memory.messages[0]
+
+    try:
+        conv.store_message(
+            self.table_name,
+            message["session_id"],
+            message["role"],
+            message["content"]
+        )
+
+        self.hot_memory.messages.popleft()
+
+    except sqlite3.Error as error:
+        print(
+            f"[IRUS] Persistence error: {error}",
+            flush=True
+        )
+```
+
+### Consistency requirements
+
+The worker holds the HotMemory condition lock during:
+
+- Selecting the oldest message.
+- Committing the database write.
+- Removing the persisted message.
+
+Context retrieval must use the same lock while reading database history and HotMemory.
+
+This ensures that a message is not omitted or duplicated while moving between the two storage layers.
+
+### Failure handling
+
+If the database write fails, the message remains in HotMemory.
+
+It can be retried later.
+
+The current retry and shutdown implementation still requires improvement; in particular, a persistent write failure can prevent the worker from stopping.
+
+## 6.4 ConvManager
+
+**Location:** `src/memory/utils/conv_manager.py`
+
+ConvManager handles SQLite operations.
+
+Responsibilities:
+
+- Initialize SQLite connections.
+- Create conversation tables.
+- Store messages.
+- Retrieve conversation history.
+- Check table existence.
+- Close database connections.
+
+The caller specifies the table name.
+
+Example schema:
+
+```sql
+CREATE TABLE IF NOT EXISTS personal_conv (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL,
+    role TEXT NOT NULL,
+    content TEXT NOT NULL,
+    timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+```
+
+Multiple conversation tables can exist in the same database.
+
+The design allows different memory managers to own different tables and schemas.
+
+## 6.5 MemoryEngine
+
+**Location:** `src/memory/memory_engine.py`
+
+MemoryEngine coordinates the complete memory subsystem.
+
+Responsibilities:
+
+- Generate a unique session ID.
+- Initialize HotMemory.
+- Initialize PersistenceWorker.
+- Save conversation messages.
+- Retrieve complete conversation context.
+- Shut down persistence.
+
+Session IDs are generated using UUID:
+
+```python
+self.session_id = str(uuid.uuid4())
+```
+
+### Full context retrieval
+
+The MemoryEngine combines persisted history and unpersisted messages:
+
+```python
+with self.hot_memory.condition:
+
+    if not conv.table_exists(self.table_name):
+        db_history = []
+    else:
+        db_history = conv.get_history(
+            self.table_name,
+            self.session_id
+        )
+
+    hot_history = [
+        {
+            "role": message["role"],
+            "content": message["content"]
+        }
+        for message in self.hot_memory.messages
+        if message["session_id"] == self.session_id
+    ]
+
+    return [
+        {
+            "role": message["role"],
+            "content": message["content"]
+        }
+        for message in db_history
+    ] + hot_history
+```
+
+### SQLite connection ownership
+
+The persistence worker and MemoryEngine use separate SQLite connections.
+
+Each connection is owned by its respective execution context.
+
+SQLite commits occur before HotMemory removes a message.
+
+### Memory architecture
+
+```text
+              MemoryEngine
+                   |
+          +--------+--------+
+          |                 |
+          v                 v
+      HotMemory          SQLite
+          |                 ^
+          |                 |
+          v                 |
+  PersistenceWorker -------+
+          |
+          v
+   Successful commit
+          |
+          v
+ Remove oldest message
+```
+
+The memory monitor on port `65433` is a development utility used to inspect HotMemory. It is not part of the primary runtime protocol.
+
+---
+
+# 7. Planned Architecture: MCP Engine
+
+The MCP Engine is a planned core component of IRUS.
+
+It will be written in C and will act as the client-side implementation for all connected MCP servers.
+
+It is not intended to be a separate MCP server process in the initial architecture.
+
+## 7.1 Purpose
+
+The MCP Engine provides a centralized mechanism for discovering, managing, validating, and executing external tools.
+
+Potential MCP servers include:
+
+- Codebase Intelligence.
+- Filesystem.
+- Git.
+- Terminal.
+- Database.
+- Other custom or third-party services.
+
+The MCP Engine must remain independent of individual server implementations.
+
+It should be possible to connect new MCP servers without modifying the fundamental engine architecture.
+
+## 7.2 Responsibilities
+
+| Component | Responsibility |
+|---|---|
+| MCP Engine | Coordinates MCP operations |
+| MCP Client | Communicates with MCP servers |
+| Server Manager | Manages server connections and lifecycle |
+| Tool Registry | Maintains discovered tool metadata |
+| Tool Discovery | Finds relevant tools |
+| Security Manager | Authorization and security policies |
+| Execution Manager | Validates and routes tool execution |
+| Protocol Handler | Handles MCP protocol messages |
+
+These are proposed logical responsibilities. Their final module boundaries will be determined during implementation.
+
+## 7.3 Tool Discovery
+
+MCP servers expose tools through the MCP protocol.
+
+A tool definition includes its name, description, and input schema.
+
+Example:
+
+```json
+{
+    "name": "read_file",
+    "description": "Read a source file from the workspace.",
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "path": {
+                "type": "string"
+            }
+        },
+        "required": ["path"]
+    }
+}
+```
+
+The LLM does not need to know how the tool is implemented internally.
+
+It only needs the tool definition and its input schema.
+
+## 7.4 Tool Registry and Context-Window Management
+
+The MCP Engine may eventually manage hundreds or thousands of tools.
+
+Sending every tool definition to the LLM on every request would waste context-window capacity.
+
+Therefore:
+
+- The complete tool registry remains inside MCP Engine.
+- Tool Discovery identifies relevant capabilities.
+- Only relevant, authorized tool definitions are supplied to the model.
+- A token budget limits the amount of tool metadata exposed per request.
+
+Possible discovery mechanisms include metadata filtering and semantic retrieval.
+
+Tool discovery and tool execution are separate responsibilities.
+
+## 7.5 Security
+
+The LLM is not an authorization authority.
+
+The MCP Engine must independently validate every requested operation.
+
+Security responsibilities include:
+
+- Server authorization.
+- Tool authorization.
+- Argument validation.
+- Workspace restrictions.
+- Filesystem permissions.
+- Execution policies.
+- Approval requirements.
+- Validation of tool results.
+
+The model can request an action, but it cannot grant itself permission to perform that action.
+
+---
+
+# 8. Planned Architecture: C-Controlled Agent Loop
+
+A major architectural evolution is planned.
+
+The current Python backend performs model generation after receiving a user prompt.
+
+In the target architecture, the C runtime will control the complete agent execution cycle.
+
+**C orchestrates. Python provides model inference and memory. MCP Engine manages tools.**
+
+## 8.1 Target Process Architecture
+
+The initial target architecture retains two processes and one primary C/Python TCP connection.
+
+```text
+                 TERMINAL / UI
+                       |
+                       v
+              +------------------+
+              |    C RUNTIME     |
+              |                  |
+              |    Agent Loop    |
+              |                  |
+              | Response Router |
+              +--------+---------+
+                       |
+             +---------+---------+
+             |                   |
+             v                   v
+      +-------------+     +---------------+
+      | IRUSFormatter|     |  MCP Engine   |
+      |             |     |               |
+      | Text Output |     | Tool Registry |
+      |             |     | Discovery     |
+      +-------------+     | Security      |
+                          | Execution     |
+                          +-------+-------+
+                                  |
+                                  v
+                           +-------------+
+                           | MCP Servers |
+                           +-------------+
+
+                       |
+                       |
+                  TCP / IPC
+                       |
+                       v
+              +------------------+
+              |  PYTHON BACKEND  |
+              |                  |
+              |  LLM Adapter     |
+              |  Memory Engine   |
+              |                  |
+              +--------+---------+
+                       |
+                       v
+                    Ollama
+```
+
+The MCP Engine runs inside the C runtime process.
+
+MCP servers are independent external processes or services.
+
+Python does not connect directly to MCP servers and does not control MCP execution.
+
+## 8.2 Component Responsibilities
+
+| Component | Language | Responsibility |
+|---|---|---|
+| Runtime | C | Application lifecycle |
+| Agent Loop | C | Agent orchestration |
+| Response Router | C | Routes backend events |
+| MCP Engine | C | Tool management and execution |
+| Tool Registry | C | Discovered tool metadata |
+| Security Manager | C | Authorization and policies |
+| LLM Adapter | Python | Model inference |
+| Memory Engine | Python | Conversation persistence |
+| Formatter | C | User-facing text output |
+| MCP Servers | Independent | External capabilities |
+
+## 8.3 Agent Execution Workflow
+
+Consider a user request:
+
+```text
+Find where authentication is implemented in this project.
+```
+
+The target workflow is:
+
+```text
+User Request
+     |
+     v
+C Agent Loop
+     |
+     v
+MCP Tool Discovery
+     |
+     v
+Select Relevant Tools
+     |
+     v
+Send Request + Tool Definitions
+to Python Backend
+     |
+     v
+LLM Inference
+     |
+     v
+Structured Model Event
+     |
+     +-------------------+
+     |                   |
+     v                   v
+   TEXT               TOOL CALL
+     |                   |
+     v                   v
+ Formatter           MCP Engine
+     |                   |
+     v                   v
+ Terminal            Validation
+                         |
+                         v
+                      Execution
+                         |
+                         v
+                     MCP Server
+                         |
+                         v
+                      Tool Result
+                         |
+                         v
+                    C Agent Loop
+                         |
+                         v
+                  Python Backend
+                         |
+                         v
+                        LLM
+```
+
+The cycle repeats until the model completes its response or an execution limit is reached.
+
+### Important distinction
+
+Python reports what the model wants to do.
+
+C decides what happens next.
+
+The model must never bypass the MCP Engine to communicate directly with MCP servers.
+
+## 8.4 Response Routing
+
+The current formatter receives all model output as text.
+
+The future architecture requires typed response events.
+
+Conceptual event types include:
+
+- `text_delta`
+- `tool_call`
+- `done`
+- `error`
+
+Example text event:
+
+```json
+{
+    "type": "text_delta",
+    "turn_id": "turn-001",
+    "content": "I will inspect the source files."
+}
+```
+
+Example tool-call event:
+
+```json
+{
+    "type": "tool_call",
+    "turn_id": "turn-001",
+    "name": "search_code",
+    "arguments": {
+        "query": "authentication"
+    }
+}
+```
+
+The C runtime dispatches events:
+
+```text
+Incoming Backend Event
+          |
+          v
+    Response Router
+          |
+     +----+----+
+     |         |
+     v         v
+    TEXT    TOOL CALL
+     |         |
+     v         v
+ Formatter  MCP Engine
+     |         |
+     v         v
+ Terminal   Execution
+```
+
+These event structures are illustrative. The final IPC protocol has not yet been implemented.
+
+## 8.5 Why C Controls the Agent Loop
+
+This design establishes a clear separation between inference and execution.
+
+The C runtime controls:
+
+- When model inference starts.
+- Which tools are exposed to the model.
+- Which tool requests are permitted.
+- When tools execute.
+- How tool results return to the model.
+- When a turn completes.
+- Execution limits and cancellation.
+
+Python provides:
+
+- Model inference.
+- Model-specific response handling.
 - Conversation memory.
-- Persistent conversation storage.
-- Communication with Ollama.
+- Persistent storage.
 
-The long-term architecture should make this backend replaceable without requiring a redesign of the native runtime.
-
-### 2.3 MCP Engine is a core C component
-
-The MCP Engine will be written in C.
-
-It will act as the MCP client for all external MCP servers.
-
-The LLM must never communicate directly with MCP servers. All tool discovery, authorization, validation, routing, and execution must pass through the MCP Engine.
-
-### 2.4 Keep responsibilities separate
-
-Examples:
-
-- Formatter should not understand MCP.
-- Memory Engine should not execute tools.
-- MCP Engine should not generate conversational responses.
-- LLM backend should not independently execute MCP tools.
-- `engine.c` should coordinate orchestration without becoming a giant implementation containing every subsystem.
-
-### 2.5 Prefer incremental development
-
-IRUS is being developed incrementally.
-
-Do not redesign or rewrite working components without a concrete architectural reason.
-
-Understand the existing code before proposing modifications.
+This makes the LLM backend replaceable without redesigning the MCP Engine or runtime orchestration.
 
 ---
 
-# 3. Current Project Structure
+# 9. Planned IPC Evolution
 
-The uploaded project currently has the following structure:
+The existing TCP connection will initially remain the primary communication channel between C and Python.
+
+However, its application-level protocol must evolve from text-only streaming to typed communication.
+
+The protocol will need to support:
+
+- Model requests.
+- Text streaming.
+- Tool-call events.
+- Tool results.
+- Turn completion.
+- Errors.
+- Cancellation.
+- Request and turn identifiers.
+
+The transport should continue to use explicit framing because TCP does not preserve message boundaries.
+
+A possible interaction is:
+
+```text
+C Runtime
+    |
+    | Model request + selected tool definitions
+    v
+Python Backend
+    |
+    v
+LLM
+    |
+    | Stream text / tool-call events
+    v
+C Runtime
+    |
+    +---- Text -> Formatter
+    |
+    +---- Tool call -> MCP Engine
+                         |
+                         v
+                     MCP Server
+                         |
+                         v
+                      Tool Result
+                         |
+                         v
+                     C Runtime
+                         |
+                         | Continuation + tool result
+                         v
+                    Python Backend
+                         |
+                         v
+                        LLM
+```
+
+The protocol must define how a model round ends, how tool results are returned, and how generation resumes.
+
+It must also account for:
+
+- Turn IDs.
+- Request IDs.
+- Message ordering.
+- Maximum payload sizes.
+- Timeouts.
+- Cancellation.
+- Error propagation.
+- Shutdown behavior.
+
+The current synchronous `send_message()` interface is not yet sufficient for this complete workflow. Its evolution must be designed before implementing the agent loop.
+
+---
+
+# 10. Current Project Structure
 
 ```text
 IRUS/
@@ -114,9 +1500,7 @@ IRUS/
 ├── Makefile
 ├── CMakeLists.txt
 ├── README.md
-│
-├── build/
-│   └── irus
+├── Architecture.md
 │
 ├── config/
 │   └── default.json
@@ -127,6 +1511,9 @@ IRUS/
 ├── logs/
 │   ├── main.log
 │   └── server.log
+│
+├── build/
+│   └── irus
 │
 ├── src/
 │   │
@@ -193,1716 +1580,17 @@ IRUS/
         └── test_persistence.py
 ```
 
-The `interface/cli.c` and `interface/slide.c` files are currently empty.
-
-The `CMakeLists.txt` is also currently empty. The active build system is GNU Make.
-
-The project contains no `requirements.txt` in the uploaded archive.
+The structure above represents the current source organization. The MCP Engine and other planned components will be introduced as their implementation progresses.
 
 ---
 
-# 4. Current Process Architecture
+# 11. Build and Execution
 
-IRUS currently runs as two processes:
+## 11.1 Build System
 
-1. Native C runtime.
-2. Python backend process.
+The current build system is GNU Make.
 
-The C runtime launches the Python backend itself.
-
-The Python backend starts its TCP server and waits for connections.
-
-The C runtime then connects to that server.
-
-## 4.1 Process startup
-
-The entry point is:
-
-`src/main.c`
-
-Relevant code:
-
-```c
-#define IRUS_PYTHON_EXECUTABLE "python3"
-#define IRUS_SERVER_SCRIPT "src/IPC/connection_pool.py"
-#define IRUS_SERVER_TIMEOUT 10
-```
-
-The main function:
-
-```c
-int main(int argc, char *argv[])
-{
-    cJSON *config = NULL;
-
-    IRUSServerProcess server = {
-        .pid = -1,
-        .running = 0
-    };
-
-    int exit_code = EXIT_FAILURE;
-
-    if (init_config(&config) != 0)
-    {
-        fprintf(stderr,
-                "[IRUS] Configuration initialization failed.\n");
-        goto cleanup;
-    }
-
-    IRUSCommand command = irus_validate_command(argc, argv);
-
-    if (command != IRUS_CMD_START)
-    {
-        exit_code = irus_process_command(command);
-        goto cleanup;
-    }
-
-    const char *addr = irus_config_get_server_address(config);
-    const int port = irus_config_get_server_port(config);
-
-    if (irus_server_start(
-            &server,
-            IRUS_PYTHON_EXECUTABLE,
-            IRUS_SERVER_SCRIPT
-        ) != 0)
-    {
-        goto cleanup;
-    }
-
-    if (irus_server_wait(
-            &server,
-            addr,
-            port,
-            IRUS_SERVER_TIMEOUT
-        ) != 0)
-    {
-        goto cleanup;
-    }
-
-    if (connect_to_server(addr, port) != 0)
-    {
-        goto cleanup;
-    }
-
-    exit_code = irus_process_command(command);
-
-cleanup:
-
-    close_connection();
-    irus_server_stop(&server);
-
-    if (config != NULL)
-        cJSON_Delete(config);
-
-    return exit_code;
-}
-```
-
-The above represents the current startup flow, with error-reporting statements omitted for brevity.
-
-### Startup sequence
-
-```text
-User launches IRUS
-       |
-       v
-     main.c
-       |
-       v
- Load configuration
-       |
-       v
- Validate command
-       |
-       v
- Launch Python backend
-       |
-       v
- Wait for TCP server
-       |
-       v
- Connect C runtime to Python
-       |
-       v
- irus_process_command()
-       |
-       v
- Terminal interaction
-```
-
-## 4.2 Python process launcher
-
-Location:
-
-`src/core/IPC/server/server_launcher.c`
-
-The C runtime uses:
-
-- `fork()`
-- `execlp()`
-- `waitpid()`
-- `kill()`
-- `SIGTERM`
-
-The Python backend is launched as a child process.
-
-The `IRUSServerProcess` structure stores:
-
-```c
-typedef struct
-{
-    pid_t pid;
-    int running;
-} IRUSServerProcess;
-```
-
-`irus_server_start()` creates the child process.
-
-`irus_server_wait()` repeatedly checks whether the configured TCP server is reachable.
-
-`irus_server_stop()` terminates and waits for the child process.
-
-This is the current Linux/POSIX implementation.
-
-Note that the readiness check itself briefly opens a TCP connection before the actual C client connects.
-
----
-
-# 5. Current IPC Architecture
-
-The C runtime and Python backend communicate over TCP.
-
-## Configuration
-
-The current configuration is:
-
-```json
-{
-    "server": {
-        "address": "127.0.0.1",
-        "port": 65432
-    }
-}
-```
-
-The Python backend listens on:
-
-```python
-HOST = "127.0.0.1"
-PORT = 65432
-```
-
-The C runtime connects to the same endpoint.
-
-## 5.1 Communication protocol
-
-The current protocol uses a four-byte unsigned length prefix.
-
-The length is transmitted in network byte order.
-
-Conceptually:
-
-```text
-+----------------------+----------------------+
-| 4-byte payload size  | Payload              |
-+----------------------+----------------------+
-```
-
-C uses:
-
-```c
-uint32_t net_length = htonl((uint32_t)message_length);
-```
-
-Python uses:
-
-```python
-header = struct.pack("!I", len(payload))
-```
-
-Both sides read exact byte counts rather than assuming that one TCP `recv()` call returns an entire frame.
-
-### C receive implementation
-
-The C connection manager contains:
-
-```c
-static int recv_all(int sock, void *buffer, size_t length)
-{
-    size_t total = 0;
-    char *ptr = buffer;
-
-    while (total < length)
-    {
-        ssize_t received = recv(
-            sock,
-            ptr + total,
-            length - total,
-            0
-        );
-
-        if (received <= 0)
-            return -1;
-
-        total += (size_t)received;
-    }
-
-    return 0;
-}
-```
-
-Python has an equivalent `recv_exact()` function.
-
-## 5.2 Request workflow
-
-The C client sends a prompt:
-
-```c
-send_all(client_sock, &net_length, sizeof(net_length));
-send_all(client_sock, message, message_length);
-```
-
-The Python backend receives the four-byte header, reads the payload, and interprets it as UTF-8 text.
-
-## 5.3 Streaming response workflow
-
-The Python backend sends generated model output incrementally.
-
-Its helper:
-
-```python
-def send_chunk(conn, data: str):
-    payload = data.encode("utf-8")
-    header = struct.pack("!I", len(payload))
-
-    conn.sendall(header + payload)
-```
-
-Each generated token or text chunk is sent as an individual length-prefixed frame.
-
-When the response finishes, Python sends an empty frame:
-
-```python
-send_chunk(conn, "")
-```
-
-This zero-length frame indicates the end of the current response.
-
-The C client reads frames until it receives this zero-length terminator.
-
-### Important protocol characteristics
-
-- TCP is a byte stream, not a message protocol.
-- Every frame has an explicit four-byte length.
-- Response chunks are delivered through a callback.
-- The zero-length response frame terminates the current response.
-- The C connection manager currently has a maximum incoming frame size of 1 MiB.
-- The current C connection manager uses one global socket variable.
-- Communication is blocking and synchronous.
-
-The existing protocol is a simple text-streaming protocol. It is not yet a typed agent-control protocol.
-
----
-
-# 6. C Runtime Components
-
-## 6.1 `main.c`
-
-Location:
-
-`src/main.c`
-
-Responsibilities:
-
-- Initialize configuration.
-- Validate command-line arguments.
-- Launch the Python backend.
-- Wait for backend readiness.
-- Establish the TCP connection.
-- Invoke the runtime engine.
-- Shut down the connection and child process.
-- Release configuration resources.
-
-It is the application's entry point and process lifecycle manager.
-
-## 6.2 Command Manager
-
-Location:
-
-`src/core/commands/`
-
-Files:
-
-- `command.c`
-- `command.h`
-
-Current command enum:
-
-```c
-typedef enum
-{
-    IRUS_CMD_INVALID,
-    IRUS_CMD_EXIT,
-    IRUS_CMD_CONFIG,
-    IRUS_CMD_START
-} IRUSCommand;
-```
-
-The command validator currently recognizes:
-
-```text
---config
-exit
---start
-```
-
-The command manager is responsible for interpreting the initial CLI command.
-
-## 6.3 Runtime Engine
-
-Location:
-
-`src/core/engine/`
-
-Files:
-
-- `engine.c`
-- `engine.h`
-
-This is the current terminal interaction coordinator.
-
-It:
-
-- Reads terminal input.
-- Handles `/exit`.
-- Creates an output formatter.
-- Sends the user message through the connection manager.
-- Receives response chunks through callbacks.
-- Finishes and destroys the formatter.
-
-Current terminal loop:
-
-```c
-case IRUS_CMD_START:
-{
-    char input[256];
-
-    while (1)
-    {
-        printf("\n>> ");
-        fflush(stdout);
-
-        if (fgets(input, sizeof(input), stdin) == NULL)
-            break;
-
-        input[strcspn(input, "\n")] = '\0';
-
-        if (strcmp(input, "/exit") == 0)
-        {
-            printf("IRUS shutting down.\n");
-            break;
-        }
-
-        if (input[0] == '\0')
-            continue;
-
-        IRUSFormatter *formatter =
-            formatter_create(terminal_output, NULL);
-
-        if (formatter == NULL)
-            break;
-
-        int result = send_message(
-            input,
-            format_stream,
-            formatter
-        );
-
-        if (result == 0)
-            result = formatter_finish(formatter);
-
-        formatter_destroy(formatter);
-
-        if (result != 0)
-        {
-            printf("\n[IRUS] Communication or formatting error.\n");
-            break;
-        }
-    }
-
-    close_connection();
-
-    return 0;
-}
-```
-
-### Important current limitation
-
-The current engine is not yet an agent orchestrator.
-
-It performs a straightforward request-response cycle:
-
-```text
-Read user input
-      |
-      v
-Send prompt
-      |
-      v
-Receive text chunks
-      |
-      v
-Format and display
-      |
-      v
-Finish response
-      |
-      v
-Read next prompt
-```
-
-The future architecture will extend this responsibility.
-
-## 6.4 Connection Manager
-
-Location:
-
-`src/core/IPC/`
-
-Files:
-
-- `connection_manager.c`
-- `connection_manager.h`
-
-The public callback type:
-
-```c
-typedef void (*IRUSStreamCallback)(
-    const char *chunk,
-    size_t length,
-    void *context
-);
-```
-
-Public API:
-
-```c
-int connect_to_server(const char *address, int port);
-
-int send_message(
-    const char *message,
-    IRUSStreamCallback callback,
-    void *context
-);
-
-void close_connection(void);
-```
-
-Responsibilities:
-
-- Maintain the C-side TCP connection.
-- Send length-prefixed messages.
-- Receive length-prefixed response frames.
-- Deliver response chunks through a callback.
-- Detect the zero-length end-of-response frame.
-
-The callback receives a pointer and explicit length. Do not assume received buffers are null-terminated.
-
-The connection manager should remain concerned with communication and framing, not terminal formatting or MCP execution.
-
-## 6.5 Formatter
-
-Location:
-
-`src/core/utils/formatter.c`
-
-Public interface:
-
-```c
-typedef struct IRUSFormatter IRUSFormatter;
-
-typedef void (*IRUSFormatCallback)(
-    const char *output,
-    size_t length,
-    void *context
-);
-
-IRUSFormatter *formatter_create(
-    IRUSFormatCallback callback,
-    void *context
-);
-
-int formatter_write(
-    IRUSFormatter *formatter,
-    const char *chunk,
-    size_t length
-);
-
-int formatter_finish(IRUSFormatter *formatter);
-
-void formatter_destroy(IRUSFormatter *formatter);
-```
-
-The formatter is a streaming terminal output processor.
-
-It handles Markdown-like formatting, including:
-
-- Bold and italic text.
-- Underlining and strikethrough.
-- Headings.
-- Lists.
-- Tables.
-- Links.
-- Code blocks.
-- Syntax highlighting.
-- Inline code.
-- Mathematical expressions.
-- ANSI styling.
-
-The formatter receives raw model text and transforms it into terminal-friendly output.
-
-### Current output callbacks
-
-In `engine.c`:
-
-```c
-static void terminal_output(
-    const char *output,
-    size_t length,
-    void *context
-)
-{
-    (void)context;
-
-    fwrite(output, 1, length, stdout);
-    fflush(stdout);
-}
-```
-
-The stream callback:
-
-```c
-static void format_stream(
-    const char *chunk,
-    size_t length,
-    void *context
-)
-{
-    IRUSFormatter *formatter = context;
-
-    formatter_write(formatter, chunk, length);
-}
-```
-
-The actual terminal printing happens through `fwrite()` inside `terminal_output()`.
-
-### Architectural rule
-
-The formatter should only process user-facing text.
-
-It should never receive MCP control messages, tool-call JSON, or internal runtime events.
-
-## 6.6 Configuration Manager
-
-Location:
-
-`src/core/init/`
-
-Files:
-
-- `config.c`
-- `config.h`
-- `validator.c`
-- `validator.h`
-- `data_retrieval.c`
-- `data_retrieval.h`
-
-Responsibilities:
-
-- Load `config/default.json`.
-- Parse JSON using cJSON.
-- Retrieve application metadata.
-- Retrieve backend address and port.
-- Validate configuration structures through the validator API.
-
-Current configuration includes:
-
-- Application name and version.
-- Backend TCP address and port.
-- Formatter options.
-
-An important implementation detail: `init_config()` currently checks application name and version, but the full `irus_config_validate()` function is not called by `main.c` in the uploaded implementation.
-
-Similarly, `formatter_config_load()` exists, but the current startup flow does not explicitly call it.
-
-Do not assume all configuration values are currently being applied.
-
-## 6.7 JSON Parser
-
-Location:
-
-`src/core/utils/json_parser.c`
-
-Uses cJSON:
-
-```c
-cJSON *irus_json_parse(const char *data)
-{
-    if (data == NULL)
-        return NULL;
-
-    cJSON *json = cJSON_Parse(data);
-
-    if (json == NULL)
-        return NULL;
-
-    return json;
-}
-```
-
-It provides a small wrapper around cJSON parsing.
-
-## 6.8 Logger
-
-Location:
-
-`src/core/utils/logger.c`
-
-Public API:
-
-```c
-void irus_log(
-    IRUSLogModule module,
-    IRUSLogLevel level,
-    const char *format,
-    ...
-);
-```
-
-Current log modules include:
-
-- MAIN
-- CONFIG
-- VALIDATION
-- ENGINE
-- CLI
-- SERVER
-- RECOVERY
-- IPC
-
-Log levels:
-
-- DEBUG
-- INFO
-- WARNING
-- ERROR
-
-### Logging design requirement
-
-`main.log` is intended to be the master log.
-
-Every event should be recorded in `main.log` as well as its corresponding subsystem log.
-
-Subsystem logs should retain their detailed module-specific events.
-
-The current implementation writes to `main.log` and the corresponding module-specific log for non-main modules.
-
----
-
-# 7. Python Backend Components
-
-The Python backend currently lives in:
-
-```text
-src/IPC/
-```
-
-It is responsible for accepting connections, managing conversation processing, and obtaining model output.
-
-## 7.1 Connection Pool
-
-Location:
-
-`src/IPC/connection_pool.py`
-
-Despite its filename, the current implementation handles clients synchronously rather than maintaining a concurrent worker pool.
-
-Responsibilities:
-
-- Create the TCP server.
-- Listen on `127.0.0.1:65432`.
-- Accept connections.
-- Read length-prefixed prompts.
-- Retrieve conversation history.
-- Save user messages.
-- Invoke the LLM integration.
-- Stream model output to the C runtime.
-- Save the completed assistant response.
-
-Current core flow:
-
-```python
-def handle_client(conn, addr, memory):
-
-    try:
-        while True:
-
-            header = recv_exact(conn, 4)
-
-            if header is None:
-                break
-
-            length = struct.unpack("!I", header)[0]
-
-            data = recv_exact(conn, length)
-
-            if data is None:
-                break
-
-            if length == 0:
-                continue
-
-            prompt = data.decode("utf-8", errors="replace")
-
-            history = memory.get_context()
-
-            memory.save_conv("user", prompt)
-
-            response = ""
-
-            for token in llm_response(
-                prompt,
-                history=history
-            ):
-                response += token
-                send_chunk(conn, token)
-
-            memory.save_conv("assistant", response)
-
-            send_chunk(conn, "")
-
-    finally:
-        conn.close()
-```
-
-This is a simplified representation of the existing code. Error handling is omitted.
-
-### Important details
-
-- One `MemoryEngine` instance is initialized for the backend process.
-- The current server loop calls `handle_client()` directly.
-- It does not start a new thread per accepted client.
-- The server processes one connection at a time.
-- The C runtime maintains a long-lived connection during its terminal session.
-- The current user prompt is retrieved from the incoming request and supplied separately to the LLM.
-- History is retrieved before the current prompt is added to HotMemory.
-
-The Python backend also exposes a development-only memory-monitor server on port `65433`.
-
-It is not part of the main production communication protocol.
-
-## 7.2 LLM Integration
-
-Location:
-
-`src/IPC/model/llm_con.py`
-
-Current model integration uses the Ollama Python package.
-
-The current default model is:
-
-```python
-model: str = "qwen3.5:4b"
-```
-
-Current implementation:
-
-```python
-import ollama
-
-
-def llm_response(
-    text: str,
-    history: list = None,
-    model: str = "qwen3.5:4b"
-):
-    clean_text = text.strip()
-
-    context = ""
-
-    if history:
-        for message in history:
-            role = message["role"].upper()
-            content = message["content"]
-
-            context += f"{role}: {content}\n"
-
-    context += f"USER: {clean_text}\nASSISTANT:"
-
-    if not clean_text:
-        return
-
-    use_think = False
-
-    if clean_text.startswith("/think"):
-        use_think = True
-        clean_text = clean_text.removeprefix("/think").strip()
-
-    stream = ollama.generate(
-        model=model,
-        prompt=context,
-        think=use_think,
-        keep_alive=-1,
-        stream=True
-    )
-
-    for chunk in stream:
-        token = chunk["response"]
-
-        if token:
-            yield token
-```
-
-### Current behavior
-
-- Receives user text.
-- Converts conversation history into a textual prompt.
-- Uses Ollama's `generate()` API.
-- Streams response text.
-- Supports a `/think` prefix.
-- Keeps the model loaded with `keep_alive=-1`.
-
-### Important distinction
-
-The current implementation does not yet implement structured tool calling.
-
-It currently uses textual prompt generation and returns text chunks.
-
-Do not assume MCP integration or structured model events already exist.
-
----
-
-# 8. Conversation Memory Architecture
-
-Conversation memory is an important part of IRUS.
-
-The Python memory system consists of four main components:
-
-```text
-src/memory/
-│
-├── hot_memory.py
-├── memory_engine.py
-├── persistence_worker.py
-│
-└── utils/
-    └── conv_manager.py
-```
-
-The intended memory architecture is:
-
-**HotMemory + SQLite = Full Conversation Context**
-
-HotMemory is an unbounded in-memory buffer containing messages that have not yet been persisted.
-
-SQLite stores older persisted messages.
-
-A background worker continuously transfers messages from HotMemory to SQLite.
-
-## 8.1 HotMemory
-
-Location:
-
-`src/memory/hot_memory.py`
-
-Current implementation:
-
-```python
-from collections import deque
-import threading
-
-
-class HotMemory:
-
-    def __init__(self, session_id):
-        self.session_id = session_id
-        self.messages = deque()
-        self.condition = threading.Condition()
-
-    def add_message(self, role, content):
-
-        with self.condition:
-            self.messages.append({
-                "session_id": self.session_id,
-                "role": role,
-                "content": content
-            })
-
-            self.condition.notify()
-
-    def get_history(self):
-
-        with self.condition:
-            return list(self.messages)
-```
-
-### Responsibilities
-
-- Store messages that have not yet been persisted.
-- Preserve their order.
-- Provide thread-safe access.
-- Notify the persistence worker when new messages arrive.
-
-### Important architectural decisions
-
-1. HotMemory has no maximum capacity.
-2. It should not discard old messages merely to limit memory.
-3. The persistence worker picks the oldest message.
-4. A message must remain in HotMemory until its database transaction succeeds.
-5. Only after successful persistence should the worker remove that message.
-
-There is no separate write queue.
-
-HotMemory itself is the persistence worker's work queue.
-
-## 8.2 PersistenceWorker
-
-Location:
-
-`src/memory/persistence_worker.py`
-
-Responsibilities:
-
-- Run as a background thread.
-- Wait for messages in HotMemory.
-- Select the oldest message.
-- Write it to SQLite.
-- Remove it from HotMemory after successful persistence.
-- Retain messages when a write fails.
-
-Current central logic:
-
-```python
-with self.hot_memory.condition:
-
-    while not self.hot_memory.messages and self.running:
-        self.hot_memory.condition.wait()
-
-    if not self.hot_memory.messages and not self.running:
-        break
-
-    message = self.hot_memory.messages[0]
-
-    try:
-        conv.store_message(
-            self.table_name,
-            message["session_id"],
-            message["role"],
-            message["content"]
-        )
-
-        self.hot_memory.messages.popleft()
-
-    except sqlite3.Error as error:
-        print(
-            f"[IRUS] Persistence error: {error}",
-            flush=True
-        )
-```
-
-### Critical consistency requirement
-
-The worker must hold the HotMemory condition lock while:
-
-1. Selecting the oldest message.
-2. Committing the database write.
-3. Removing the message from HotMemory.
-
-Context retrieval must also hold that same condition lock while reading persisted history and HotMemory.
-
-This avoids a transfer race where a message could be temporarily absent from both sources or included twice.
-
-### Full context consistency
-
-At any instant, the intended architecture is:
-
-```text
-FULL CONTEXT
-    |
-    +---- SQLite persisted messages
-    |
-    +---- HotMemory unpersisted messages
-```
-
-A successful transfer moves a message from one source to the other.
-
-It must never disappear from the logical conversation history during that transfer.
-
-### Important implementation caveat
-
-The current worker has retry and shutdown behavior that still deserves review.
-
-In particular:
-
-- Its initialization occurs before the main `try/finally`.
-- It sleeps whenever messages remain, including after successful writes.
-- A persistent database failure can prevent `stop()` from completing because the worker continues retrying pending messages.
-
-These are implementation issues to review separately, not reasons to discard the memory architecture.
-
-## 8.3 ConvManager
-
-Location:
-
-`src/memory/utils/conv_manager.py`
-
-Responsibilities:
-
-- Open SQLite connections.
-- Create caller-specified tables.
-- Insert conversation messages.
-- Retrieve conversation history.
-- Check whether a table exists.
-- Close database connections.
-
-The table name is supplied by the caller.
-
-Example:
-
-```python
-conv.create_table("personal_conv")
-```
-
-Current schema:
-
-```sql
-CREATE TABLE IF NOT EXISTS personal_conv (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    session_id TEXT NOT NULL,
-    role TEXT NOT NULL,
-    content TEXT NOT NULL,
-    timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
-);
-```
-
-The system supports multiple tables in the same database.
-
-Different memory managers may use different tables and potentially different schemas in the future.
-
-Do not replace this with an unnecessary generic schema abstraction.
-
-## 8.4 MemoryEngine
-
-Location:
-
-`src/memory/memory_engine.py`
-
-Responsibilities:
-
-- Generate a unique session ID.
-- Initialize HotMemory.
-- Initialize the PersistenceWorker.
-- Retrieve full conversation context.
-- Save messages.
-- Shut down persistence cleanly.
-
-Current session initialization:
-
-```python
-self.session_id = str(uuid.uuid4())
-```
-
-Current initialization:
-
-```python
-def initialize_conv(self, database_name, table_name):
-
-    self.hot_memory = HotMemory(self.session_id)
-
-    self.database_path = f"{self.root_dir}/{database_name}"
-    self.table_name = table_name
-
-    self.persistence = PersistenceWorker(
-        self.hot_memory,
-        self.database_path,
-        table_name
-    )
-
-    self.persistence.start()
-```
-
-Current context retrieval follows this pattern:
-
-```python
-with self.hot_memory.condition:
-
-    if not conv.table_exists(self.table_name):
-        db_history = []
-    else:
-        db_history = conv.get_history(
-            self.table_name,
-            self.session_id
-        )
-
-    hot_history = [
-        {
-            "role": message["role"],
-            "content": message["content"]
-        }
-        for message in self.hot_memory.messages
-        if message["session_id"] == self.session_id
-    ]
-
-    return db_history + hot_history
-```
-
-### Session lifecycle
-
-A session ID identifies one conversation.
-
-The current backend generates one session ID when its MemoryEngine is initialized.
-
-The intended future behavior is to create a new session for a new client session or conversation lifecycle, rather than accidentally merging unrelated conversations.
-
-### SQLite connection ownership
-
-- The PersistenceWorker owns its SQLite connection.
-- MemoryEngine/ConvManager uses a separate SQLite connection for history retrieval.
-- Each connection should be used by its owning thread or execution context.
-- SQLite write operations are committed before HotMemory removal.
-
----
-
-# 9. Proposed Future Architecture: C-Controlled Agent Loop
-
-This is the most important planned architectural change.
-
-The current implementation is a simple C-to-Python request-response system.
-
-The intended architecture will evolve into:
-
-**C Runtime orchestrates the agent. Python provides model inference and memory services. MCP Engine executes tools.**
-
-The architecture should retain:
-
-- One C runtime process.
-- One Python backend process.
-- The existing C-to-Python TCP connection.
-- MCP Engine as a component inside the C runtime.
-
-Do not create an independent MCP server process unless a concrete future requirement justifies it.
-
-## 9.1 Target architecture
-
-```text
-                  TERMINAL / FUTURE UI
-                          |
-                          |
-                          v
-                 +------------------+
-                 |    C RUNTIME     |
-                 |                  |
-                 |   Agent Loop     |
-                 |                  |
-                 | Response Router  |
-                 +--------+---------+
-                          |
-             +------------+------------+
-             |                         |
-             v                         v
-     +---------------+         +---------------+
-     | IRUSFormatter |         |  MCP Engine   |
-     |               |         |               |
-     | Text output   |         | Tool Discovery|
-     |               |         | Tool Registry |
-     +---------------+         | Authorization |
-                               | Validation    |
-                               | Execution     |
-                               +-------+-------+
-                                       |
-                                       |
-                                       v
-                               +---------------+
-                               |  MCP Servers  |
-                               |               |
-                               | Codebase      |
-                               | Filesystem    |
-                               | Git           |
-                               | Terminal      |
-                               | Other tools   |
-                               +---------------+
-
-                          |
-                          |
-                   Existing TCP IPC
-                          |
-                          |
-                          v
-                 +------------------+
-                 |  PYTHON BACKEND  |
-                 |                  |
-                 |  LLM Adapter     |
-                 |  Memory Engine   |
-                 |                  |
-                 +--------+---------+
-                          |
-                          v
-                       Ollama
-```
-
-The diagram represents logical responsibilities, not a requirement that all modules communicate directly.
-
-The agent loop belongs to the C runtime.
-
-The Python backend should not know about MCP servers, server addresses, MCP authentication, or MCP execution.
-
-## 9.2 Responsibilities in the target architecture
-
-| Component | Language | Responsibility |
-|---|---|---|
-| Runtime | C | Application lifecycle |
-| Agent Loop | C | Controls the model-tool-result cycle |
-| Response Dispatcher | C | Routes typed backend events |
-| MCP Engine | C | Manages MCP capabilities |
-| Tool Registry | C | Stores discovered tool metadata |
-| Tool Discovery | C | Finds relevant tools |
-| Security Manager | C | Enforces permissions and policies |
-| Execution Manager | C | Coordinates tool execution |
-| MCP Client | C | Communicates with MCP servers |
-| LLM Backend | Python | Model inference |
-| Memory Engine | Python | Conversation history |
-| Ollama | External process | Model inference |
-| Formatter | C | Terminal presentation |
-| MCP Servers | Independent processes/services | Execute individual tools |
-
-These are proposed responsibilities. Their final module boundaries should be established before implementation.
-
----
-
-# 10. MCP Engine: Intended Responsibilities
-
-The MCP Engine will be a central C subsystem.
-
-It will act as the MCP client for all MCP servers.
-
-It must not be designed around a specific tool or MCP server.
-
-For example, it should not contain special-purpose logic such as:
-
-```text
-if tool == "read_file":
-    ...
-else if tool == "search_code":
-    ...
-```
-
-Instead, it should manage generic tool metadata, discovery, routing, validation, authorization, and execution.
-
-## 10.1 MCP server management
-
-The MCP Engine should manage connections to multiple independent MCP servers.
-
-Potential servers:
-
-- Codebase Intelligence Server.
-- Filesystem Server.
-- Git Server.
-- Terminal Server.
-- Database Server.
-- Other third-party MCP servers.
-
-Each server can expose multiple tools.
-
-## 10.2 Tool discovery
-
-MCP servers advertise their available tools through the MCP protocol.
-
-The MCP Engine should discover and maintain a registry of these tools.
-
-Example tool definition:
-
-```json
-{
-    "name": "read_file",
-    "description": "Read a source file from the workspace.",
-    "inputSchema": {
-        "type": "object",
-        "properties": {
-            "path": {
-                "type": "string"
-            }
-        },
-        "required": ["path"]
-    }
-}
-```
-
-The LLM does not need to know how the tool is implemented in C, Python, or another language.
-
-It needs a meaningful tool name, description, and input schema.
-
-## 10.3 Tool selection and context-window limits
-
-The complete tool registry may contain hundreds or thousands of tools.
-
-Do not send every discovered tool to the LLM on every request.
-
-The MCP Engine should maintain the complete registry but expose only relevant tool definitions for the current task.
-
-Potential approach:
-
-1. Filter by metadata and categories.
-2. Search descriptions and capabilities.
-3. Use semantic retrieval when needed.
-4. Apply authorization and availability filters.
-5. Select definitions within a configurable token budget.
-6. Supply those definitions to the LLM backend.
-
-Tool discovery and tool execution are separate responsibilities.
-
-The registry must remain complete even when only a small subset is exposed to the model.
-
-## 10.4 Security
-
-The model is not trusted to authorize its own actions.
-
-The MCP Engine must independently validate:
-
-- Server availability.
-- Tool availability.
-- Tool authorization.
-- Argument schemas.
-- Workspace boundaries.
-- Filesystem permissions.
-- Execution permissions.
-- User approval requirements.
-- Potentially destructive operations.
-
-The LLM can request an action. It cannot grant itself permission to perform that action.
-
-## 10.5 MCP execution
-
-MCP Engine sends tool requests to the appropriate MCP server.
-
-Example MCP request:
-
-```json
-{
-    "jsonrpc": "2.0",
-    "id": 10,
-    "method": "tools/call",
-    "params": {
-        "name": "read_file",
-        "arguments": {
-            "path": "src/memory/memory_engine.py"
-        }
-    }
-}
-```
-
-The MCP Engine receives the result and returns it to the C agent loop.
-
-The Python backend does not communicate directly with the MCP server.
-
----
-
-# 11. Target Agent Workflow
-
-The C runtime should own the complete agent cycle.
-
-Python should not decide when MCP tools execute.
-
-## 11.1 Initial user request
-
-Example:
-
-```text
->> Find where authentication is implemented in this project.
-```
-
-Workflow:
-
-```text
-User Input
-    |
-    v
-C Agent Loop
-    |
-    v
-MCP Tool Discovery
-    |
-    v
-Select relevant tools
-    |
-    v
-Send user request + selected tool definitions
-to Python LLM Backend
-    |
-    v
-LLM generates response
-```
-
-## 11.2 Model returns ordinary text
-
-If the model returns conversational text:
-
-```text
-The authentication logic appears to be in auth.c.
-```
-
-The Python backend reports the text to C.
-
-C routes the text to IRUSFormatter.
-
-The formatter displays it in the terminal.
-
-## 11.3 Model requests a tool
-
-If the model requests a tool:
-
-```json
-{
-    "name": "search_code",
-    "arguments": {
-        "query": "authentication"
-    }
-}
-```
-
-Python reports the structured tool-call event to C.
-
-C does not blindly execute it.
-
-The C MCP Engine:
-
-1. Checks the requested tool.
-2. Checks authorization.
-3. Validates arguments.
-4. Executes the request through the appropriate MCP server.
-5. Returns the result.
-
-## 11.4 Continue model generation
-
-The C agent loop sends the tool result back to the Python backend.
-
-Python uses the result as additional model context.
-
-The model may:
-
-- Request another tool.
-- Request more information.
-- Return an ordinary response.
-
-This process continues until the model finishes its turn or an execution limit is reached.
-
-### Target workflow
-
-```text
-              USER REQUEST
-                   |
-                   v
-              C AGENT LOOP
-                   |
-                   v
-             TOOL DISCOVERY
-                   |
-                   v
-           SELECTED TOOL SCHEMAS
-                   |
-                   v
-             PYTHON BACKEND
-                   |
-                   v
-                  LLM
-                   |
-             MODEL RESPONSE
-                   |
-             +-----+------+
-             |            |
-             v            v
-          TEXT         TOOL CALL
-             |            |
-             v            v
-        FORMATTER      MCP ENGINE
-             |            |
-             v            v
-          TERMINAL     VALIDATION
-                          |
-                          v
-                       EXECUTION
-                          |
-                          v
-                       MCP SERVER
-                          |
-                          v
-                       TOOL RESULT
-                          |
-                          v
-                     C AGENT LOOP
-                          |
-                          v
-                   PYTHON BACKEND
-                          |
-                          v
-                         LLM
-```
-
-This is a repeated model-tool-result cycle controlled by C.
-
----
-
-# 12. Proposed IPC Evolution
-
-The current IPC protocol is text-only.
-
-The target architecture needs typed communication.
-
-However, the goal is to retain the existing TCP connection rather than introducing a separate connection solely for MCP.
-
-The C runtime should distinguish:
-
-- Ordinary text.
-- Tool-call requests.
-- Turn completion.
-- Errors.
-- Other necessary control events.
-
-An illustrative event structure:
-
-```json
-{
-    "type": "text_delta",
-    "turn_id": "turn-001",
-    "content": "I will inspect the source files."
-}
-```
-
-Tool-call event:
-
-```json
-{
-    "type": "tool_call",
-    "turn_id": "turn-001",
-    "name": "search_code",
-    "arguments": {
-        "query": "authentication"
-    }
-}
-```
-
-Completion event:
-
-```json
-{
-    "type": "done",
-    "turn_id": "turn-001"
-}
-```
-
-Error event:
-
-```json
-{
-    "type": "error",
-    "turn_id": "turn-001",
-    "message": "Model generation failed."
-}
-```
-
-These are conceptual examples, not an established final protocol.
-
-### Important protocol design considerations
-
-The final protocol should define:
-
-- Message types.
-- Request IDs.
-- Turn IDs.
-- Message framing.
-- Streaming behavior.
-- Tool-call serialization.
-- Tool-result delivery.
-- Error propagation.
-- Cancellation.
-- Timeouts.
-- Maximum message sizes.
-- Shutdown behavior.
-
-Do not assume one TCP `recv()` or callback invocation equals one complete JSON message.
-
-The current C API is synchronous: `send_message()` sends a request and reads response frames until the zero-length terminator.
-
-The future protocol must account for this when designing the agent loop.
-
-One viable direction is an alternating request/response cycle over the same persistent connection:
-
-```text
-C sends model request
-       |
-       v
-Python streams model events
-       |
-       v
-Python signals end of model round
-       |
-       v
-C handles text or executes tools
-       |
-       v
-C sends continuation/tool results
-       |
-       v
-Python continues model generation
-```
-
-The exact framing and message envelopes still need architectural design.
-
-### Responsibility boundary
-
-Python should only report model events.
-
-C should decide what to do with them.
-
-Python must not:
-
-- Connect directly to MCP servers.
-- Execute MCP tools.
-- Select arbitrary MCP server addresses.
-- Bypass C-side security validation.
-
----
-
-# 13. Important Design Decisions Already Established
-
-Preserve these decisions unless there is a strong technical reason to revisit them.
-
-| Decision | Intended design |
-|---|---|
-| Native runtime | C17 |
-| Current backend | Python |
-| MCP Engine | Core C subsystem |
-| MCP client ownership | MCP Engine |
-| Agent loop | C runtime |
-| LLM inference | Python backend |
-| Conversation memory | Python backend |
-| IPC | One existing TCP connection initially |
-| MCP server process | Independent of IRUS runtime |
-| Tool authorization | C MCP Engine |
-| Tool registry | Complete registry maintained by MCP Engine |
-| LLM tool definitions | Only relevant authorized subset |
-| Formatter | Text-only output processing |
-| Memory buffering | Unbounded HotMemory |
-| Persistence | Background worker |
-| Database | SQLite |
-| Memory consistency | SQLite + HotMemory |
-
----
-
-# 14. Current Build and Execution
-
-## Build
-
-The active Makefile uses:
+The project uses GCC with C17:
 
 ```makefile
 CC = gcc
@@ -1911,7 +1599,7 @@ CFLAGS = -Wall -Wextra -Wpedantic -std=c17 -Isrc
 LDFLAGS = -lcjson
 ```
 
-Build command:
+Build:
 
 ```bash
 make
@@ -1924,198 +1612,195 @@ make clean
 make
 ```
 
-The output binary is:
+Output:
 
 ```text
 build/irus
 ```
 
-## Start backend manually
+The current `CMakeLists.txt` is empty. GNU Make is the active build system.
 
-```bash
-python3 src/IPC/connection_pool.py
-```
+## 11.2 Run
 
-Normally, this is launched automatically by the C runtime.
-
-## Run IRUS
+Start IRUS:
 
 ```bash
 ./build/irus --start
 ```
 
-## Ollama
+The runtime launches the Python backend automatically.
 
-The current backend expects Ollama to be available locally.
+The Python backend can also be started manually for development:
 
-The model name is currently specified in:
-
-```text
-src/IPC/model/llm_con.py
+```bash
+python3 src/IPC/connection_pool.py
 ```
 
-Default model:
+## 11.3 External Dependencies
 
-```text
-qwen3.5:4b
-```
+The current project requires:
 
-The current LLM integration uses the Ollama Python package.
+- Linux.
+- GCC with C17 support.
+- GNU Make.
+- Python 3.
+- cJSON development library.
+- Ollama.
+- An available Ollama model.
+- The Python `ollama` package.
 
-No Python dependency manifest is present in the uploaded project.
+A Python dependency manifest is not currently included in the repository.
 
 ---
 
-# 15. Current Runtime Services
+# 12. Current Development Limitations
 
-| Service | Address | Purpose |
-|---|---|---|
-| Python backend | `127.0.0.1:65432` | Main C/Python IPC |
-| Memory monitor | `127.0.0.1:65433` | Development inspection |
-| Ollama | `127.0.0.1:11434` | Local model inference |
+The following points describe known limitations of the current implementation.
 
-The memory monitor is a separate development utility, not the primary memory communication channel.
+They should not be confused with intended architectural behavior.
 
----
+## C Runtime
 
-# 16. Known Implementation Limitations
+- Terminal input uses a fixed 256-byte buffer.
+- The runtime interaction loop is synchronous.
+- The connection manager maintains a single global socket.
+- Incoming frames are limited to 1 MiB.
+- The connection manager currently supports text-oriented request/response streaming.
+- No typed response dispatcher exists.
+- No C-controlled agent loop exists.
+- No MCP Engine exists yet.
 
-These are observations about the uploaded code, not necessarily architectural defects.
+## Python Backend
 
-Do not silently assume they have already been fixed.
+- Connections are processed sequentially.
+- The current LLM integration returns text chunks.
+- No structured tool-call protocol exists.
+- No MCP integration exists.
+- The memory monitor is intended for development inspection.
 
-### C runtime
-
-- Terminal input currently uses a fixed 256-byte buffer.
-- The terminal interaction loop is synchronous.
-- The connection manager uses a single global socket.
-- Incoming response frames are limited to 1 MiB.
-- `send_message()` reads until a zero-length response frame.
-- `format_stream()` does not currently propagate the return value of `formatter_write()`.
-- The current engine has no typed response dispatcher.
-- The current engine has no agent loop.
-
-### Python backend
-
-- `connection_pool.py` processes accepted clients sequentially.
-- It does not currently implement a concurrent connection pool.
-- The LLM backend returns plain text chunks.
-- There is no structured tool-call handling.
-- There is no MCP integration.
-- The memory monitor is intended for development testing.
-- If MemoryEngine initialization fails, the current `main()` exception handler logs the failure but does not immediately return before using `memory`. This needs correction.
-
-### Memory
+## Memory
 
 - HotMemory is unbounded.
-- PersistenceWorker uses the HotMemory condition lock for the write-and-remove transfer.
-- SQLite history retrieval uses the same lock when combining database and HotMemory context.
-- PersistenceWorker retry and shutdown behavior requires further review.
-- The current MemoryEngine uses one session ID per backend MemoryEngine instance.
+- PersistenceWorker uses a background thread.
+- SQLite connections are owned separately by the persistence and retrieval components.
+- A persistent database failure can prevent clean worker shutdown.
+- Retry and worker initialization handling need further review.
 
-### Configuration and build
+## Configuration
 
-- The full configuration validator is not currently invoked by the main startup flow.
+- `init_config()` currently validates application name and version.
+- The complete `irus_config_validate()` routine is not invoked by the current main startup flow.
 - Formatter configuration loading is not explicitly performed by the current startup flow.
-- `CMakeLists.txt` is empty.
-- `interface/cli.c` and `interface/slide.c` are empty.
-- No `requirements.txt` is included.
 
-### Tests
+## Tests
 
-The repository includes HotMemory and persistence tests.
+The repository contains HotMemory and persistence tests.
 
-However, `tests/unit/test_persistence.py` references an older PersistenceWorker/MemoryEngine API, including `write_queue` and methods that do not match the current implementation.
+The current persistence test file references an older queue-based API, including `write_queue`, and does not match the present PersistenceWorker interface.
 
-Do not assume that the current tests all pass.
+The tests therefore require updating to reflect the current implementation.
 
 ---
 
-# 17. Development Methodology
+# 13. Architectural Principles for Future Development
 
-This is particularly important.
+The following principles should guide future contributions.
 
-The developer prefers incremental, architecture-first development.
+### Separation of responsibilities
 
-When working on IRUS:
+Each component should have a clearly defined responsibility.
 
-1. Understand the existing implementation before proposing changes.
-2. Explain the responsibility of a component before implementing it.
-3. Work in small steps.
-4. Do not introduce unnecessary abstractions.
-5. Do not rewrite existing working code without justification.
-6. Do not assume a proposed code change has been applied.
-7. Do not skip ahead to later implementation stages.
-8. Respect the established architecture and terminology.
-9. When modifying code, inspect the actual current file first.
-10. Keep the C/Python separation intentional.
+Avoid placing unrelated functionality inside `engine.c` or other central modules.
 
-The developer often works interactively, using the word **"next"** to indicate that the current step is complete and the next small step should be discussed.
+### Native orchestration
 
-When asked to implement something incrementally, provide only the immediate next step rather than an entire implementation roadmap in code.
+C is the owner of runtime orchestration and, in the planned architecture, the agent execution loop.
 
-When the developer shares code, analyze that exact code rather than assuming it matches an earlier version.
+### Replaceable inference backend
 
-If you disagree with an established architectural decision, explain the concrete technical reason instead of silently changing the design.
+The runtime should not depend on Ollama-specific behavior.
 
----
+Model-specific integration belongs behind the Python LLM adapter.
 
-# 18. How You Should Approach Future Work
+### Centralized tool execution
 
-Before making architectural or implementation recommendations:
+All MCP interactions must pass through the C MCP Engine.
 
-- Determine whether the request concerns the existing architecture or the proposed target architecture.
-- Identify which components are affected.
-- Explain how the change interacts with existing IPC and memory behavior.
-- Preserve established responsibilities.
-- Distinguish current implementation from future design.
-- Avoid inventing implemented functionality.
+The LLM must not communicate directly with MCP servers.
 
-For substantial changes, first explain the design and get agreement before writing large amounts of code.
+### Memory consistency
 
-When implementing, keep changes focused and compatible with the current project.
+HotMemory and SQLite together represent the complete conversation context.
 
----
+A message must not be removed from HotMemory before its database write succeeds.
 
-# 19. Immediate Architectural Direction
+### Explicit communication protocols
 
-The next major architectural evolution is the introduction of the MCP Engine and the C-controlled agent loop.
+All IPC messages must have defined framing and semantics.
 
-The preferred direction is:
+Do not rely on natural-language text or arbitrary chunk boundaries to identify internal control events.
 
-**One C runtime process + one Python backend process + one existing C/Python TCP connection + an in-process C MCP Engine.**
+### Security by design
 
-C owns orchestration.
+Tool requests generated by a model must be treated as untrusted input.
 
-Python provides model inference and memory.
+Authorization and execution policies belong to the MCP Engine.
 
-MCP Engine owns all MCP communication and tool execution.
+### Incremental development
 
-The formatter handles only user-facing text.
-
-Individual MCP servers provide capabilities independently.
-
-The architecture should allow IRUS to grow without making the LLM backend responsible for runtime control.
+New functionality should be integrated without unnecessarily rewriting existing components.
 
 ---
 
-# 20. Instructions for This Conversation
+# 14. Future Architectural Direction
 
-You now have the project context needed to work on IRUS.
+The long-term direction is to evolve IRUS into a modular AI runtime with independently managed capabilities.
 
-Do not immediately start rewriting the project or implementing the MCP Engine.
+Potential future components include:
 
-First, demonstrate that you understand the architecture by summarizing:
+- C-controlled Agent Engine.
+- MCP Engine.
+- Tool Discovery and Registry.
+- Security and Authorization Manager.
+- Codebase Intelligence.
+- Filesystem Intelligence.
+- Git Integration.
+- Terminal Execution.
+- Additional memory systems.
+- Multiple LLM providers.
+- Background runtime operation.
+- CLI and graphical interfaces.
 
-1. The current two-process architecture.
-2. The existing request/response communication workflow.
-3. The HotMemory and PersistenceWorker design.
-4. The responsibilities of the major C and Python components.
-5. The proposed C-controlled agent architecture.
-6. The difference between what currently exists and what is planned.
+The initial MCP implementation should remain inside the C runtime.
 
-Then wait for the developer's next instruction.
+A separate MCP service or executor process may become useful if future requirements demand stronger isolation, independent deployment, or access from external applications. It is not required by the current architecture.
 
-**Treat the actual project source code as the authority for implementation details. This document provides architectural context, but if a later source-code inspection reveals a difference, explicitly identify it rather than assuming.**
+---
 
-IRUS is intended to become a modular, extensible AI runtime. Every architectural decision should contribute to that goal without introducing complexity that the project does not yet need.
+# 15. Architecture Summary
+
+The current architecture is:
+
+**Two processes: C Runtime + Python Backend.**
+
+The C runtime launches Python, establishes a TCP connection, sends user prompts, and displays streamed model output.
+
+Python manages Ollama integration and conversation memory.
+
+The planned architecture is:
+
+**C Runtime + C Agent Loop + C MCP Engine + Python Inference/Memory Backend + Independent MCP Servers.**
+
+The C runtime will control the agent execution cycle.
+
+The MCP Engine will own tool discovery, validation, authorization, and execution.
+
+Python will provide model inference and conversation memory without directly communicating with MCP servers.
+
+The formatter will remain dedicated to user-facing text output.
+
+This separation establishes IRUS as a native C-based AI runtime with replaceable backend services and extensible external capabilities.
+
+---
+
+*This document describes the architecture as of the current development stage. Sections explicitly marked as planned represent the intended design and should not be interpreted as implemented functionality. Implementation details should always be verified against the source code.*
