@@ -34,7 +34,8 @@ Its long-term vision is to become a general-purpose AI runtime capable of:
 - Managing filesystem, Git, terminal, and other services.
 - Enforcing security and authorization centrally.
 - Supporting different interfaces, including CLI and future graphical interfaces.
-- Running continuously as a background runtime.
+- Running continuously as a background runtime 24/7
+- Actively sends proactive notifications depending on circumstance
 
 ## Core technologies
 
