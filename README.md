@@ -6,7 +6,7 @@ IRUS is a modular AI runtime designed to provide a foundation for running AI-pow
 
 It combines a C runtime, inter-process communication, language model integration, and a persistent conversation memory system to create a lightweight, extensible AI environment.
 
-***Check the project context and architecture by following this guide:*** [Architecture.md](https://github.com/PaperCodeGithub/irus/blob/main/Docs/Architecture.md)
+***Check the system design and architecture by following this guide:*** [Architecture.md](https://github.com/PaperCodeGithub/irus/blob/main/Docs/Architecture.md)
 
 ---
 
