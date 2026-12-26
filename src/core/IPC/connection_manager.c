@@ -149,8 +149,11 @@ int send_message(const char *message, IRUSStreamCallback callback, void *context
             free(buffer);
             return -1;
         }
+
         
         int result = handle_response(buffer, frame_length, callback, context);
+
+        free(buffer);
         
         if (result == 1)
             break;
@@ -171,4 +174,22 @@ void close_connection(void)
         close(client_sock);
         client_sock = -1;
     }
+}
+
+
+int send_event(const char *event)
+{
+    if (client_sock < 0 || event == NULL)
+        return -1;
+
+    uint32_t length = (uint32_t)strlen(event);
+    uint32_t net_length = htonl(length);
+
+    if (send_all(client_sock, &net_length, sizeof(net_length)) < 0)
+        return -1;
+
+    if (send_all(client_sock, event, length) < 0)
+        return -1;
+
+    return 0;
 }

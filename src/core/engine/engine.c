@@ -1,9 +1,11 @@
 #include <stdio.h>
 #include <string.h>
+#include <cjson/cJSON.h>
 
 #include "core/engine/engine.h"
 #include "core/IPC/connection_manager.h"
 #include "core/utils/formatter.h"
+#include "core/engine/utils/resp_constructor.h"
 
 
 static void terminal_output(
@@ -74,7 +76,29 @@ int irus_process_command(IRUSCommand command)
                 printf("\n");
 
                 
-                int result = send_message(input, format_stream, formatter);
+                cJSON *event = construct_prompt_event(input);
+
+                if (event == NULL)
+                {
+                    printf("[IRUS] Event construction failed.\n");
+                    formatter_destroy(formatter);
+                    break;
+                }
+
+                char *message = cJSON_PrintUnformatted(event);
+
+                if (message == NULL)
+                {
+                    printf("[IRUS] Event serialization failed.\n");
+                    cJSON_Delete(event);
+                    formatter_destroy(formatter);
+                    break;
+                }
+
+                int result = send_message(message, format_stream, formatter);
+
+                cJSON_free(message);
+                cJSON_Delete(event);
 
                 if (result == 0)
                     result = formatter_finish(formatter);

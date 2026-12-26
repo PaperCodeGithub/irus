@@ -1,3 +1,4 @@
+
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -6,16 +7,17 @@
 #include "core/IPC/connection_manager.h"
 #include "core/IPC/server/server_launcher.h"
 #include "core/init/config.h"
-
+#include "core/IPC/server/server_init.h"
 
 #define IRUS_PYTHON_EXECUTABLE "python3"
 #define IRUS_SERVER_SCRIPT "src/IPC/connection_pool.py"
 #define IRUS_SERVER_TIMEOUT 10
-
+#define IRUS_TOOLS_CONFIG "config/tools.json"
 
 int main(int argc, char *argv[])
 {
     cJSON *config = NULL;
+
     IRUSServerProcess server = {
         .pid = -1,
         .running = 0
@@ -26,15 +28,13 @@ int main(int argc, char *argv[])
     if (init_config(&config) != 0)
     {
         fprintf(stderr,
-                "[IRUS] Configuration initialization failed.\n");
+                "[IRUS] configuration initialization failed.\n");
         goto cleanup;
     }
-
 
     /* Validate command */
 
     IRUSCommand command = irus_validate_command(argc, argv);
-
 
     if (command != IRUS_CMD_START)
     {
@@ -45,7 +45,7 @@ int main(int argc, char *argv[])
     const char *addr = irus_config_get_server_address(config);
     const int port = irus_config_get_server_port(config);
 
-    printf("[IRUS] Launching Connection Pool...\n");
+    printf("[IRUS] launching connection pool...\n");
 
     if (irus_server_start(
             &server,
@@ -53,7 +53,7 @@ int main(int argc, char *argv[])
             IRUS_SERVER_SCRIPT
         ) != 0)
     {
-        fprintf(stderr, "[IRUS] Server launch failed.\n");
+        fprintf(stderr, "[IRUS] server launch failed.\n");
         goto cleanup;
     }
 
@@ -64,20 +64,29 @@ int main(int argc, char *argv[])
             IRUS_SERVER_TIMEOUT
         ) != 0)
     {
-        fprintf(stderr, "[IRUS] Server startup failed.\n");
+        fprintf(stderr, "[IRUS] server startup failed.\n");
         goto cleanup;
     }
 
     if (connect_to_server(addr, port) != 0)
     {
-        fprintf(stderr, "[IRUS] Failed to connect to server.\n");
+        fprintf(stderr, "[IRUS] failed to connect to server.\n");
         goto cleanup;
     }
 
-    printf("[IRUS] Connection established.\n");
+    printf("[IRUS] connection established.\n");
+
+    /* Initialize model engine */
+
+    if (initialize_model_engine(config, IRUS_TOOLS_CONFIG) != 0)
+    {
+        fprintf(stderr, "[IRUS] model engine initialization failed.\n");
+        goto cleanup;
+    }
+
+    printf("[IRUS] model engine initialized.\n");
 
     exit_code = irus_process_command(command);
-
 
 cleanup:
 

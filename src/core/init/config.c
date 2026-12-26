@@ -49,6 +49,31 @@ int init_config(cJSON **config_out)
         return 1;
     }
 
+    // Validate model configuration
+    cJSON *model = cJSON_GetObjectItemCaseSensitive(config, "model");
+
+    if (!cJSON_IsObject(model))
+    {
+        printf("[ERROR] Invalid model configuration.\n");
+        cJSON_Delete(config);
+        return 1;
+    }
+
+    cJSON *provider = cJSON_GetObjectItemCaseSensitive(model, "provider");
+    cJSON *model_name = cJSON_GetObjectItemCaseSensitive(model, "name");
+    cJSON *think = cJSON_GetObjectItemCaseSensitive(model, "think");
+    cJSON *keep_alive = cJSON_GetObjectItemCaseSensitive(model, "keep_alive");
+
+    if (!cJSON_IsString(provider) ||
+        !cJSON_IsString(model_name) ||
+        !cJSON_IsBool(think) ||
+        !cJSON_IsNumber(keep_alive))
+    {
+        printf("[ERROR] Invalid model configuration.\n");
+        cJSON_Delete(config);
+        return 1;
+    }
+
     printf("%s v%s\n",
            irus_config_get_name(config),
            irus_config_get_version(config));

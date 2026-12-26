@@ -18,6 +18,8 @@ int send_message(
     void *context
 );
 
+int send_event(const char *event);
+
 void close_connection(void);
 
 #endif

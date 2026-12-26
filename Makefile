@@ -10,6 +10,7 @@ ENGINE = $(BUILD_DIR)/irus
 ENGINE_SOURCES = \
     src/main.c \
     src/core/engine/engine.c \
+    src/core/engine/utils/resp_constructor.c \
     src/core/commands/command.c \
     src/core/init/config.c \
     src/core/init/validator.c \
@@ -17,9 +18,12 @@ ENGINE_SOURCES = \
     src/core/IPC/connection_manager.c \
     src/core/IPC/response_handler.c \
     src/core/IPC/server/server_launcher.c \
+    src/core/IPC/server/server_init.c \
     src/core/utils/formatter.c \
     src/core/utils/json_parser.c \
     src/core/utils/logger.c \
+    src/exec/tool_manager.c \
+    src/exec/tools/system.c \
     src/interface/cli.c \
     src/interface/slide.c
 

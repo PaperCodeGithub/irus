@@ -1,17 +1,15 @@
-import traceback
+
 import sys
+import json
+import socket
+import struct
+import traceback
+
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import threading
-import json
-import socket
-import struct
-
-from memory.memory_engine import MemoryEngine
-from model.llm_con import llm_response
-
+from workers.server_handler import ServerHandler
 
 HOST = "127.0.0.1"
 PORT = 65432
@@ -38,7 +36,7 @@ def recv_exact(conn, length):
     return data
 
 
-def handle_client(conn, addr, memory):
+def handle_client(conn, server):
 
     try:
         while True:
@@ -48,7 +46,6 @@ def handle_client(conn, addr, memory):
                 break
 
             length = struct.unpack("!I", header)[0]
-
             data = recv_exact(conn, length)
 
             if data is None:
@@ -58,111 +55,105 @@ def handle_client(conn, addr, memory):
                 continue
 
             prompt = data.decode("utf-8", errors="replace")
+            result = server.handle(prompt)
 
-            try:
-                history = memory.get_context()
-                
-            except Exception as error:
-                traceback.print_exc()
-                print(f"[IRUS] Error: {error}", flush=True)
-                return
+            if result is True:
+                continue
 
-            memory.save_conv("user", prompt)
-
-            response = ""
-
-            try:
-                for event in llm_response(prompt, history=history):
-                    send_chunk(conn, event)
-
-                    if event["type"] == "text_delta":
-                        response += event["content"]
-
-                memory.save_conv("assistant", response)
-
-                # send_chunk(conn, "")
-
-            except Exception as error:
-                print(f"[IRUS] Generation error: {error}")
-
+            if result is False:
                 send_chunk(conn, {
                     "type": "error",
-                    "content": str(error)
+                    "content": "Unsupported event received"
                 })
+                continue
 
-                # send_chunk(conn, f"\n[ERROR] {error}")
-                # send_chunk(conn, "")
+            try:
+                event = next(result)
 
-    except OSError as error:
-        print(f"[IRUS] Connection error: {error}")
+                while True:
+                    send_chunk(conn, event)
+
+                    if event["type"] in ("done", "error"):
+                        break
+
+                    if event["type"] == "tool_call":
+                        header = recv_exact(conn, 4)
+
+                        if header is None:
+                            raise ConnectionError(
+                                "Connection closed while waiting for tool result"
+                            )
+
+                        length = struct.unpack("!I", header)[0]
+                        data = recv_exact(conn, length)
+
+                        if data is None:
+                            raise ConnectionError(
+                                "Incomplete tool result received"
+                            )
+
+                        tool_result = json.loads(data.decode("utf-8"))
+
+                        if not isinstance(tool_result, dict):
+                            raise ValueError("Invalid tool result format")
+
+                        if tool_result.get("type") != "tool_result":
+                            raise ValueError("Invalid tool result")
+
+                        event = result.send(tool_result)
+                        if event is None:
+                            raise RuntimeError("ServerHandler returned None after tool result")
+
+                    else:
+                        event = result.send(None)
+
+            except StopIteration:
+                pass
+
+    except Exception as error:
+        details = traceback.format_exc()
+
+        print(
+            f"\n[IRUS] client exception: {error!r}\n{details}",
+            file=sys.stdout,
+            flush=True
+        )
 
     finally:
         conn.close()
 
+
 def main():
+    server_handler = ServerHandler()
+
+    if not server_handler.initialize():
+        return
 
     try:
-        memory = MemoryEngine()
-        memory.initialize_conv(database_name="conversations.db", table_name="personal_conv")
-    except Exception as error:
-        traceback.print_exc()
-        print(f"[IRUS] Error: {error}", flush=True)
-
-    start_memory_monitor(memory)
-
-    try:
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
-
-            server.setsockopt(
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server_socket:
+            server_socket.setsockopt(
                 socket.SOL_SOCKET,
                 socket.SO_REUSEADDR,
                 1
             )
 
-            server.bind((HOST, PORT))
-            server.listen()
+            server_socket.bind((HOST, PORT))
+            server_socket.listen()
 
-            print(f"\n[IRUS] Listening on {HOST}:{PORT}")
+            print(f"\n[IRUS] listening on {HOST}:{PORT}", flush=True)
 
             while True:
-                conn, addr = server.accept()
+                conn, addr = server_socket.accept()
+                handle_client(conn, server_handler)
 
-                handle_client(conn, addr, memory)
+    except OSError as error:
+        print(f"[IRUS] server error: {error}", flush=True)
+
+    except KeyboardInterrupt:
+        print("\n[IRUS] shutdown requested.", flush=True)
 
     finally:
-        memory.close()
-
-# You need this method only to test hot-memory storage
-
-def start_memory_monitor(memory):
-
-    def monitor():
-
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
-            server.setsockopt(
-                socket.SOL_SOCKET,
-                socket.SO_REUSEADDR,
-                1
-            )
-
-            server.bind(("127.0.0.1", 65433))
-            server.listen()
-
-            print("[IRUS] Memory monitor listening on 127.0.0.1:65433")
-
-            while True:
-                conn, addr = server.accept()
-
-                with conn:
-                    with memory.hot_memory.condition:
-                        messages = list(memory.hot_memory.messages)
-
-                    payload = json.dumps(messages).encode("utf-8")
-                    conn.sendall(payload)
-
-    thread = threading.Thread(target=monitor, daemon=True)
-    thread.start()
-
+        server_handler.shutdown()
 
 
 if __name__ == "__main__":
