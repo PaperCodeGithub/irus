@@ -91,10 +91,15 @@ int handle_response(
         cJSON_AddStringToObject(response, "name", name->valuestring);
 
         if (status == 0)
+        {
             cJSON_AddStringToObject(response, "result", result);
+        }
         else
-            cJSON_AddStringToObject(response, "error", "Tool execution failed");
-
+        {
+            cJSON_AddStringToObject(response, "error", result[0] != '\0'
+                ? result
+                : "Tool execution failed");
+        }
         char *json = cJSON_PrintUnformatted(response);
 
         if (json == NULL)

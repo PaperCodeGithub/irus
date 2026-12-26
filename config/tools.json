@@ -10,5 +10,22 @@
                 "required": []
             }
         }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "execute_shell_command",
+            "description": "Execute a Linux shell command and return its output.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "command": {
+                        "type": "string",
+                        "description": "The Linux shell command to execute."
+                    }
+                },
+                "required": ["command"]
+            }
+        }
     }
 ]
