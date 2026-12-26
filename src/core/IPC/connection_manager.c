@@ -1,13 +1,16 @@
 
 #include "connection_manager.h"
+#include "response_handler.h"
 
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#include <stdio.h>
 
 #include <unistd.h>
 #include <sys/socket.h>
 #include <arpa/inet.h>
+
 
 #define IRUS_MAX_FRAME_SIZE (1024 * 1024)
 
@@ -146,10 +149,15 @@ int send_message(const char *message, IRUSStreamCallback callback, void *context
             free(buffer);
             return -1;
         }
+        
+        int result = handle_response(buffer, frame_length, callback, context);
+        
+        if (result == 1)
+            break;
+        
+        if (result < 0)
+            return -1;
 
-        callback(buffer, frame_length, context);
-
-        free(buffer);
     }
 
     return 0;

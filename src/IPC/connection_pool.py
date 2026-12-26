@@ -17,8 +17,8 @@ HOST = "127.0.0.1"
 PORT = 65432
 
 
-def send_chunk(conn, data: str):
-    payload = data.encode("utf-8")
+def send_chunk(conn, data: dict):
+    payload = json.dumps(data).encode("utf-8")
     header = struct.pack("!I", len(payload))
 
     conn.sendall(header + payload)
@@ -72,19 +72,26 @@ def handle_client(conn, addr, memory):
             response = ""
 
             try:
-                for token in llm_response(prompt, history=history):
-                    response += token
-                    send_chunk(conn, token)
+                for event in llm_response(prompt, history=history):
+                    send_chunk(conn, event)
+
+                    if event["type"] == "text_delta":
+                        response += event["content"]
 
                 memory.save_conv("assistant", response)
 
-                send_chunk(conn, "")
+                # send_chunk(conn, "")
 
             except Exception as error:
                 print(f"[IRUS] Generation error: {error}")
 
-                send_chunk(conn, f"\n[ERROR] {error}")
-                send_chunk(conn, "")
+                send_chunk(conn, {
+                    "type": "error",
+                    "content": str(error)
+                })
+
+                # send_chunk(conn, f"\n[ERROR] {error}")
+                # send_chunk(conn, "")
 
     except OSError as error:
         print(f"[IRUS] Connection error: {error}")
