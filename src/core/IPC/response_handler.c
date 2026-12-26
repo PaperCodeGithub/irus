@@ -1,12 +1,34 @@
 
 #include "response_handler.h"
 
+#include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 
 #include <cjson/cJSON.h>
 
 #include "exec/tool_manager.h"
+#include "exec/tools/system.h"
+
+static int request_command_approval(const char *command)
+{
+    char answer[16];
+
+    fprintf(
+        stderr,
+        "\n[IRUS SECURITY]\n"
+        "Command: %s\n"
+        "Execute? (y/n): ",
+        command
+    );
+
+    fflush(stderr);
+
+    if (fgets(answer, sizeof(answer), stdin) == NULL)
+        return 0;
+
+    return answer[0] == 'y' || answer[0] == 'Y';
+}
 
 int handle_response(
     const char *buffer,
@@ -30,7 +52,9 @@ int handle_response(
 
     if (strcmp(type->valuestring, "text_delta") == 0)
     {
-        cJSON *content = cJSON_GetObjectItemCaseSensitive(event, "content");
+        cJSON *content = cJSON_GetObjectItemCaseSensitive(
+            event, "content"
+        );
 
         if (cJSON_IsString(content) && callback != NULL)
         {
@@ -43,8 +67,13 @@ int handle_response(
     }
     else if (strcmp(type->valuestring, "tool_call") == 0)
     {
-        cJSON *name = cJSON_GetObjectItemCaseSensitive(event, "name");
-        cJSON *arguments = cJSON_GetObjectItemCaseSensitive(event, "arguments");
+        cJSON *name = cJSON_GetObjectItemCaseSensitive(
+            event, "name"
+        );
+
+        cJSON *arguments = cJSON_GetObjectItemCaseSensitive(
+            event, "arguments"
+        );
 
         if (!cJSON_IsString(name) || !cJSON_IsObject(arguments))
         {
@@ -54,35 +83,116 @@ int handle_response(
         }
 
         int message_length = snprintf(
-            NULL, 0,
-            "\n[IRUS] tool called: %s\n\n",
+            NULL,
+            0,
+            "\n[IRUS] called %s tool\n\n",
             name->valuestring
         );
 
         char message[message_length + 1];
 
         snprintf(
-            message, sizeof(message),
-            "[IRUS] tool called %s\n\n",
+            message,
+            sizeof(message),
+            "\n[IRUS] called %s tool\n\n",
             name->valuestring
         );
 
         if (callback != NULL)
-            callback(message, (size_t)message_length, context);
+        {
+            callback(
+                message,
+                (size_t)message_length,
+                context
+            );
+        }
 
-        char result[1024] = {0};
+        /*
+         * Runtime security approval.
+         * The LLM cannot approve its own command.
+         */
+        if (strcmp(name->valuestring, "execute_shell_command") == 0)
+        {
+            cJSON *command = cJSON_GetObjectItemCaseSensitive(
+                arguments,
+                "command"
+            );
+
+            if (cJSON_IsString(command) &&
+                shell_command_requires_approval(command->valuestring))
+            {
+                if (!request_command_approval(command->valuestring))
+                {
+                    const char *message = "Command cancelled by user.";
+                    char *result = malloc(strlen(message) + 1);
+
+                    if (result != NULL)
+                        strcpy(result, message);
+
+                    if (result == NULL)
+                    {
+                        cJSON_Delete(event);
+                        return -1;
+                    }
+
+                    cJSON *response = cJSON_CreateObject();
+
+                    if (response == NULL)
+                    {
+                        free(result);
+                        cJSON_Delete(event);
+                        return -1;
+                    }
+
+                    cJSON_AddStringToObject(
+                        response, "type", "tool_result"
+                    );
+
+                    cJSON_AddStringToObject(
+                        response, "name", name->valuestring
+                    );
+
+                    cJSON_AddStringToObject(
+                        response, "result", result
+                    );
+
+                    free(result);
+
+                    char *json = cJSON_PrintUnformatted(response);
+
+                    if (json == NULL)
+                    {
+                        cJSON_Delete(response);
+                        cJSON_Delete(event);
+                        return -1;
+                    }
+
+                    int send_status = send_event(json);
+
+                    cJSON_free(json);
+                    cJSON_Delete(response);
+                    cJSON_Delete(event);
+
+                    return send_status < 0 ? -1 : 0;
+                }
+
+                approve_next_shell_command();
+            }
+        }
+
+        char *result = NULL;
 
         int status = execute_tool(
             name->valuestring,
             arguments,
-            result,
-            sizeof(result)
+            &result
         );
 
         cJSON *response = cJSON_CreateObject();
 
         if (response == NULL)
         {
+            free(result);
             cJSON_Delete(event);
             return -1;
         }
@@ -90,16 +200,21 @@ int handle_response(
         cJSON_AddStringToObject(response, "type", "tool_result");
         cJSON_AddStringToObject(response, "name", name->valuestring);
 
-        if (status == 0)
+        if (status == 0 && result != NULL)
         {
             cJSON_AddStringToObject(response, "result", result);
         }
         else
         {
-            cJSON_AddStringToObject(response, "error", result[0] != '\0'
-                ? result
-                : "Tool execution failed");
+            cJSON_AddStringToObject(
+                response,
+                "error",
+                result != NULL ? result : "Tool execution failed"
+            );
         }
+
+        free(result);
+
         char *json = cJSON_PrintUnformatted(response);
 
         if (json == NULL)
@@ -122,7 +237,9 @@ int handle_response(
     }
     else if (strcmp(type->valuestring, "error") == 0)
     {
-        cJSON *message = cJSON_GetObjectItemCaseSensitive(event, "content");
+        cJSON *message = cJSON_GetObjectItemCaseSensitive(
+            event, "content"
+        );
 
         if (cJSON_IsString(message))
             fprintf(stderr, "\n[IRUS ERROR] %s\n", message->valuestring);
