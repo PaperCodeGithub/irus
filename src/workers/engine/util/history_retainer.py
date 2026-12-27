@@ -2,7 +2,7 @@ class HistoryRetainer:
     def __init__(self, history):
         self.history = history
 
-    def retain(self, last_text):
+    def retain(self, last_text): 
         messages = []
 
         if self.history:
@@ -16,5 +16,5 @@ class HistoryRetainer:
             "role": "user",
             "content": last_text
         })
-
+    
         return messages

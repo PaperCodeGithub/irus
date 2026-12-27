@@ -14,8 +14,8 @@ class ServerHandler:
     def initialize(self):
         try:
             self.memory.initialize_conv(
-                database_name="conversations.db",
-                table_name="personal_conv"
+                database_name="data.db",
+                table_name="episods"
             )
 
             return True

@@ -1,5 +1,5 @@
 import json
-
+from pprint import pprint
 from workers.engine.util.text_stip import TextStrip
 from workers.engine.util.history_retainer import HistoryRetainer
 from workers.engine.flow.main_engine_loop import OllamaModelEngine
@@ -39,8 +39,32 @@ class LLMEngine:
         if "/think" in cmds:
             use_think = True
 
+        
+        hr = HistoryRetainer(history=history["history"]).retain(text)
 
-        hr = HistoryRetainer(history=history).retain(text)
+        semantic_memories = history["semantic_memory"]["documents"]
+        semantic_context = "\n".join(semantic_memories)
+
+        if semantic_context:
+            hr.insert(0, {
+                "role": "system",
+                "content": (
+                    "Relevant information remembered about the user and previous "
+                    "interactions:\n" + semantic_context
+                )
+            })
+
+        procedural_context = history["procedural_memory"]
+
+        if procedural_context:
+            hr.insert(0, {
+                "role": "system",
+                "content": procedural_context
+            })
+
+        print("\n========== IRUS MEMORY CONTEXT ==========")
+        pprint(hr, sort_dicts=False, width=120)
+        print("=========================================\n")
 
         engine = OllamaModelEngine(
             model=self.model,
