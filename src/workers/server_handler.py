@@ -57,7 +57,7 @@ class ServerHandler:
                 raise RuntimeError("Model Engine has not been initialized")
 
             try:
-                history = self.memory.get_context()
+                history = self.memory.get_context(content)
                 self.memory.save_conv("user", content)
 
                 generator = self.llm_engine.llm_response(

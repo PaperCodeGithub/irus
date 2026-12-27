@@ -115,6 +115,24 @@ class SemanticMemory:
 
         return self.collection.count()
 
+    def relevant_facts(self, text, n_results=5,
+                   max_distance=0.5, max_chars=2000):
+        result = self.search_memory(query=text, n_results=n_results)
+
+        if not result["documents"]:
+            return []
+
+        facts, used = [], 0
+        for doc, distance in zip(result["documents"][0], result["distances"][0]):
+            keep = distance <= max_distance and used + len(doc) <= max_chars
+            print(f"[memory] {distance:.3f} {'KEEP' if keep else 'DROP'} {doc}")
+
+            if keep:
+                facts.append(doc)
+                used += len(doc)
+
+        return facts
+
     def close(self):
         self.collection = None
         self.client = None

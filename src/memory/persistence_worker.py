@@ -20,7 +20,7 @@ class PersistenceWorker:
         self.memory_agent = MemoryAgent(
             model="qwen3.5:4b", 
             semantic_memory=self.semantic_memory, 
-            think=False
+            think=True
         )
 
 

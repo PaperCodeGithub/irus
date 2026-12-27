@@ -13,7 +13,7 @@ class ContextHandler:
         self.semantic_memory = semantic_memory
         self.semantic_memory.initialize()
 
-    def get_context(self):
+    def get_context(self, text):
         if self.hot_memory is None:
             raise RuntimeError("Hot memory is not initialized")
 
@@ -40,6 +40,8 @@ class ContextHandler:
                     for message in self.hot_memory.messages
                     if message["session_id"] == self.session_id
                 ]
+
+                #facts = self.semantic_memory.relevant_facts(text)
 
                 semantic_memories = self.semantic_memory.get_all_memories()
 
