@@ -27,5 +27,55 @@
                 "required": ["command"]
             }
         }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "discover_mcp",
+            "description": "Discover all available MCP servers in IRUS and understand their capabilities. Use this when a task may require an MCP server.",
+            "parameters": {
+                "type": "object",
+                "properties": {},
+                "required": []
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_mcp_tools",
+            "description": "Retrieve the available tools and their parameter schemas from a specific MCP server. Use discover_mcp first to identify the appropriate server.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "server": {
+                        "type": "string",
+                        "description": "The name of the MCP server to retrieve tools from."
+                    }
+                },
+                "required": ["server"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "execute_mcp_tool",
+            "description": "Execute a tool discovered from an MCP server. Use the exact tool name returned by get_mcp_tools and provide its required arguments.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "tool_name": {
+                        "type": "string",
+                        "description": "The exact name of the MCP tool to execute."
+                    },
+                    "arguments": {
+                        "type": "object",
+                        "description": "Arguments matching the MCP tool's input schema."
+                    }
+                },
+                "required": ["tool_name", "arguments"]
+            }
+        }
     }
 ]

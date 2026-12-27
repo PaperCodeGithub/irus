@@ -24,6 +24,8 @@ ENGINE_SOURCES = \
     src/core/utils/logger.c \
     src/exec/tool_manager.c \
     src/exec/tools/system.c \
+    src/exec/tools/mcp.c \
+    src/mcp/mcp_manager.c \
     src/interface/cli.c \
     src/interface/slide.c
 

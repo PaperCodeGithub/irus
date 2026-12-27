@@ -19,6 +19,9 @@ class OllamaModelEngine:
                 messages=self.messages,
                 tools=self.tools,
                 think=self.think,
+                options={
+                    "num_ctx": 8192
+                },
                 keep_alive=self.keep_alive,
                 stream=True
             )

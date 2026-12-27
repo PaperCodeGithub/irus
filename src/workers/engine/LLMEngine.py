@@ -21,7 +21,6 @@ class LLMEngine:
         self.do_think = event["model"]["think"]
         self.keep_alive = event["model"]["keep_alive"]
         self.tools = event["tools"]
-
         return True
 
 
@@ -61,11 +60,11 @@ class LLMEngine:
                 "role": "system",
                 "content": procedural_context
             })
-
+        """
         print("\n========== IRUS MEMORY CONTEXT ==========")
         pprint(hr, sort_dicts=False, width=120)
         print("=========================================\n")
-
+        """
         engine = OllamaModelEngine(
             model=self.model,
             messages=hr,

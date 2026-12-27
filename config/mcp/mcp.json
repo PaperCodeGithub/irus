@@ -1,0 +1,93 @@
+
+{
+  "servers": {
+    "browser": {
+      "enabled": true,
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@playwright/mcp@latest",
+        "--headless"
+      ],
+      "env": {},
+      "description": "Browser automation through Playwright. Allows IRUS to navigate websites, interact with web pages, inspect page content, and perform browser-based tasks.",
+      "capabilities": [
+        "web browsing",
+        "website navigation",
+        "page interaction",
+        "clicking and typing",
+        "form interaction",
+        "page content inspection",
+        "browser automation"
+      ]
+    },
+
+    "web_search": {
+      "enabled": true,
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "mcp-searxng"
+      ],
+      "env": {
+        "SEARXNG_URL": "http://localhost:8080",
+        "SEARXNG_MAX_RESULTS": "10"
+      },
+      "description": "Web search through a SearXNG instance. Allows IRUS to search the web and retrieve relevant search results from configured search engines.",
+      "capabilities": [
+        "web search",
+        "search query execution",
+        "search result retrieval",
+        "web information discovery"
+      ]
+    },
+
+    "git": {
+      "enabled": true,
+      "transport": "stdio",
+      "command": "uvx",
+      "args": [
+        "mcp-server-git",
+        "--repository",
+        "/home/YOUR_USER/Desktop/IRUS"
+      ],
+      "env": {},
+      "description": "Git repository operations for the configured local IRUS repository. Allows IRUS to inspect repository history, changes, branches, and manage version control operations.",
+      "capabilities": [
+        "repository inspection",
+        "git status",
+        "commit history",
+        "diff inspection",
+        "branch management",
+        "repository changes",
+        "version control operations"
+      ]
+    },
+
+    "github": {
+      "enabled": true,
+      "transport": "stdio",
+      "command": "docker",
+      "args": [
+        "run",
+        "--rm",
+        "-i",
+        "-e",
+        "GITHUB_PERSONAL_ACCESS_TOKEN",
+        "ghcr.io/github/github-mcp-server"
+      ],
+      "env": {},
+      "description": "GitHub integration for interacting with remote GitHub repositories and resources using an authenticated GitHub account.",
+      "capabilities": [
+        "GitHub repository management",
+        "issue management",
+        "pull request management",
+        "repository search",
+        "file and code inspection",
+        "GitHub account operations"
+      ]
+    }
+  }
+}
