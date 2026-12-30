@@ -46,7 +46,7 @@ def send_chunk(conn, data: dict):
     payload = raw_str.encode("utf-8")
     header = struct.pack("!I", len(payload))
 
-    log_packet("OUT", raw_str)
+    # log_packet("OUT", raw_str)
 
     conn.sendall(header + payload)
 
@@ -84,7 +84,7 @@ def handle_client(conn, server):
                 continue
 
             prompt = data.decode("utf-8", errors="replace")
-            log_packet("IN", prompt)
+            # log_packet("IN", prompt)
 
             result = server.handle(prompt)
 
@@ -124,7 +124,7 @@ def handle_client(conn, server):
                             )
 
                         raw_tool_data = data.decode("utf-8", errors="replace")
-                        log_packet("IN", raw_tool_data)
+                        # log_packet("IN", raw_tool_data)
 
                         tool_result = json.loads(raw_tool_data)
 
@@ -193,13 +193,9 @@ def main():
             server_socket.bind((HOST, PORT))
             server_socket.listen()
 
-            print(f"\n[{_ts()}] [IRUS] listening on {HOST}:{PORT}", flush=True)
-
             while True:
                 conn, addr = server_socket.accept()
-                print(f"\n[{_ts()}] [IRUS] client connected: {addr[0]}:{addr[1]}", flush=True)
                 handle_client(conn, server_handler)
-                print(f"[{_ts()}] [IRUS] client disconnected: {addr[0]}:{addr[1]}", flush=True)
 
     except OSError as error:
         print(f"[{_ts()}] [IRUS] server error: {error}", flush=True)

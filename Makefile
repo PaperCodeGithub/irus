@@ -25,6 +25,7 @@ ENGINE_SOURCES = \
     src/exec/tool_manager.c \
     src/exec/tools/system.c \
     src/exec/tools/mcp.c \
+    src/exec/tools/memory_loader.c \
     src/mcp/mcp_manager.c \
     src/mcp/result/tool_result.c \
     src/interface/cli.c \

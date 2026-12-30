@@ -24,6 +24,30 @@ class LLMEngine:
         return True
 
 
+    def convert_mcp_tools(self, tools):
+        if not isinstance(tools, list):
+            raise ValueError("MCP tools must be a list")
+
+        converted = []
+
+        for tool in tools:
+            if not isinstance(tool, dict) or not isinstance(tool.get("name"), str):
+                raise ValueError("Invalid MCP tool definition")
+
+            converted.append({
+                "type": "function",
+                "function": {
+                    "name": tool["name"],
+                    "description": tool.get("description", ""),
+                    "parameters": tool.get("inputSchema", {
+                        "type": "object",
+                        "properties": {}
+                    })
+                }
+            })
+
+        return converted
+
     def append_tools(self, tools):
         if not isinstance(tools, list):
             raise ValueError("Tools must be a list")

@@ -58,24 +58,20 @@
       }
   },
   {
-      "type": "function",
-      "function": {
-          "name": "execute_mcp_tool",
-          "description": "Execute a tool discovered from an MCP server. Use the exact tool name returned by get_mcp_tools and provide its required arguments.",
-          "parameters": {
-              "type": "object",
-              "properties": {
-                  "tool_name": {
-                      "type": "string",
-                      "description": "The exact name of the MCP tool to execute."
-                  },
-                  "arguments": {
-                      "type": "object",
-                      "description": "Arguments matching the MCP tool's input schema."
-                  }
-              },
-              "required": ["tool_name", "arguments"]
-          }
-      }
-  }
+    "type": "function",
+    "function": {
+        "name": "load_skill",
+        "description": "Load a procedural skill from IRUS. Use the exact skill name listed in the Skill Index in MODEL.md before performing a task that requires specialized instructions.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "skill_name": {
+                    "type": "string",
+                    "description": "The exact skill name from the Skill Index."
+                }
+            },
+            "required": ["skill_name"]
+        }
+    }
+}
 ]

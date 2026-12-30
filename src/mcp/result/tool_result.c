@@ -19,18 +19,15 @@ static const char *const status_names[] = {
 
 static tool_result create_result(tool_status status, const char *text)
 {
-    tool_result result = { .status = status };
+    tool_result result = {
+        .status = status,
+        .truncated = false
+    };
+
+    if (text == NULL)
+        text = "";
+
     size_t length = strlen(text);
-
-    if (length > TOOL_CONTENT_LIMIT)
-    {
-        length = TOOL_CONTENT_LIMIT;
-
-        while (length > 0 && ((unsigned char)text[length] & 0xC0) == 0x80)
-            length--;
-
-        result.truncated = true;
-    }
 
     result.text = malloc(length + 1);
 
@@ -40,8 +37,7 @@ static tool_result create_result(tool_status status, const char *text)
         return result;
     }
 
-    memcpy(result.text, text, length);
-    result.text[length] = '\0';
+    memcpy(result.text, text, length + 1);
 
     return result;
 }

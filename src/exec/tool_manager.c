@@ -1,5 +1,6 @@
 #include "tool_manager.h"
 #include "tools/mcp.h"
+#include "tools/memory_loader.h"
 #include "tools/system.h"
 #include "mcp/result/tool_result.h"
 #include <stdlib.h>
@@ -82,6 +83,20 @@ static tool_result run_execute_mcp_tool(const cJSON *arguments)
         cJSON_GetObjectItemCaseSensitive(arguments, "arguments"));
 }
 
+static tool_result run_load_skill(const cJSON *arguments)
+{
+    const cJSON *skill_name =
+        cJSON_GetObjectItemCaseSensitive(arguments, "skill_name");
+
+    if (!cJSON_IsString(skill_name))
+        return tool_result_failure(
+            TOOL_INVALID_ARGUMENTS,
+            "Argument 'skill_name' must be a string"
+        );
+
+    return memory_load_skill(skill_name->valuestring);
+}
+
 typedef tool_result (*tool_handler)(const cJSON *arguments);
 
 static const struct
@@ -94,7 +109,8 @@ static const struct
     { "execute_shell_command", run_shell_command },
     { "discover_mcp", run_discover_mcp },
     { "get_mcp_tools", run_get_mcp_tools },
-    { "execute_mcp_tool", run_execute_mcp_tool }
+    { "execute_mcp_tool", run_execute_mcp_tool },
+    { "load_skill", run_load_skill },
 };
 
 static tool_result dispatch_tool(const char *name, const cJSON *arguments)

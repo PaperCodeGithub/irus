@@ -28,7 +28,7 @@ class OllamaModelEngine:
                 tools=self.llm_engine.tools,
                 think=self.think,
                 keep_alive=self.keep_alive,
-                options={"num_ctx": 8192},
+                options={"num_ctx": 16192},
                 stream=True
             )
 
@@ -54,12 +54,19 @@ class OllamaModelEngine:
                         }
 
                         if (isinstance(tool_result, dict) and tool_result.get("type") == "tool_result_set"):
+
+                            self.messages.append({
+                                "role": "tool",
+                                "tool_name": tool_call["function"]["name"],
+                                "content": json.dumps(tool_result)
+                            })
+
                             self.messages.append({
                                 "role": "system",
                                 "content": (
-                                    "New MCP tools have been discovered and are now available. "
-                                    "Review the updated tool definitions and continue with "
-                                    "the user's original request."
+                                    "MCP tool discovery is complete. The newly discovered tools "
+                                    "are now available. Use them to continue the original request. "
+                                    "Do not repeat tool discovery unless additional tools are needed."
                                 )
                             })
 

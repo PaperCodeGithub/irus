@@ -115,7 +115,9 @@ class ServerHandler:
                                 result_data.get("content", "[]")
                             )
 
-                            self.llm_engine.append_tools(discovered_tools)
+                            ollama_tools = self.llm_engine.convert_mcp_tools(discovered_tools)
+
+                            self.llm_engine.append_tools(ollama_tools)
 
                             event = generator.send(tool_result)
                             

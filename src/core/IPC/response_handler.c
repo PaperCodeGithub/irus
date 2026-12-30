@@ -85,7 +85,7 @@ int handle_response(
         int message_length = snprintf(
             NULL,
             0,
-            "\n[IRUS] called %s tool\n\n",
+            "\n[IRUS] executing %s\n\n",
             name->valuestring
         );
 
@@ -94,7 +94,7 @@ int handle_response(
         snprintf(
             message,
             sizeof(message),
-            "\n[IRUS] called %s tool\n\n",
+            "\n[IRUS] executing %s\n\n",
             name->valuestring
         );
 

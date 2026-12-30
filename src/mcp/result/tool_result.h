@@ -2,9 +2,6 @@
 #define IRUS_TOOL_RESULT_H
 
 #include <stdbool.h>
-
-#define TOOL_CONTENT_LIMIT (16 * 1024)
-
 typedef enum
 {
     TOOL_OK,
