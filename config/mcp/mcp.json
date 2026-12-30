@@ -1,7 +1,7 @@
-
 {
   "servers": {
     "browser": {
+      "id": "browser",
       "enabled": true,
       "transport": "stdio",
       "command": "npx",
@@ -22,29 +22,26 @@
         "browser automation"
       ]
     },
-
+    
     "web_search": {
+      "id": "web_search",
       "enabled": true,
       "transport": "stdio",
       "command": "npx",
       "args": [
-        "-y",
-        "mcp-searxng"
+        "-y", 
+        "tavily-mcp"
       ],
-      "env": {
-        "SEARXNG_URL": "http://localhost:8080",
-        "SEARXNG_MAX_RESULTS": "10"
-      },
-      "description": "Web search through a SearXNG instance. Allows IRUS to search the web and retrieve relevant search results from configured search engines.",
+      "env": {},
+      "description": "Web search and page content extraction through Tavily.",
       "capabilities": [
-        "web search",
-        "search query execution",
-        "search result retrieval",
-        "web information discovery"
+        "web search", 
+        "page content extraction"
       ]
     },
 
     "git": {
+      "id": "git",
       "enabled": true,
       "transport": "stdio",
       "command": "uvx",
@@ -65,8 +62,8 @@
         "version control operations"
       ]
     },
-
     "github": {
+      "id": "github",
       "enabled": true,
       "transport": "stdio",
       "command": "docker",

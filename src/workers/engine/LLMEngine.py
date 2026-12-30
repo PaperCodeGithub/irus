@@ -24,6 +24,28 @@ class LLMEngine:
         return True
 
 
+    def append_tools(self, tools):
+        if not isinstance(tools, list):
+            raise ValueError("Tools must be a list")
+
+        existing = {
+            tool.get("function", {}).get("name")
+            for tool in self.tools
+            if isinstance(tool, dict)
+        }
+
+        for tool in tools:
+            if not isinstance(tool, dict):
+                raise ValueError("Invalid tool definition")
+
+            name = tool.get("function", {}).get("name")
+
+            if name and name not in existing:
+                self.tools.append(tool)
+                existing.add(name)
+
+
+
     def llm_response(self, text: str, history: list = None):
 
         use_think = self.do_think
@@ -68,7 +90,7 @@ class LLMEngine:
         engine = OllamaModelEngine(
             model=self.model,
             messages=hr,
-            tools=self.tools,
+            llm_engine=self,
             think=use_think,
             keep_alive=self.keep_alive
         )

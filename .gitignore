@@ -1,0 +1,56 @@
+# Build artifacts
+/build/
+/bin/
+*.o
+*.a
+*.so
+*.dll
+*.exe
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Runtime data and databases
+*.db
+*.sqlite
+*.sqlite3
+data/
+logs/
+*.log
+
+# ChromaDB / vector database
+chroma/
+.chroma/
+vector_store/
+
+# Temporary files
+*.tmp
+*.swp
+*.swo
+*~
+.DS_Store
+
+# IDE and editor
+.vscode/
+.idea/
+
+# Local configuration
+config/local.toml
+config/mcp/local.json

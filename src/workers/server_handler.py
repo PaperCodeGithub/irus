@@ -91,10 +91,39 @@ class ServerHandler:
                     if not isinstance(tool_result, dict):
                         raise ValueError("Invalid tool result")
 
-                    if tool_result.get("type") != "tool_result":
-                        raise ValueError("Unexpected event received")
+                    if tool_result.get("type") == "tool_result_set":
+                        error = tool_result.get("error")
 
-                    event = generator.send(tool_result)
+                        if isinstance(error, str):
+                            error = json.loads(error)
+
+                        if error:
+                            tool_result["type"] = "tool_result"
+                            event = generator.send(tool_result)
+                        else:
+                            result_data = tool_result.get("result", {})
+
+                            if isinstance(result_data, str):
+                                result_data = json.loads(result_data)
+
+                            if not result_data.get("ok"):
+                                raise RuntimeError(
+                                    f"MCP tool discovery failed: {result_data}"
+                                )
+
+                            discovered_tools = json.loads(
+                                result_data.get("content", "[]")
+                            )
+
+                            self.llm_engine.append_tools(discovered_tools)
+
+                            event = generator.send(tool_result)
+                            
+                    elif tool_result.get("type") == "tool_result":
+                        event = generator.send(tool_result)
+
+                    else:
+                        raise ValueError("Unexpected event received")
 
                 elif event["type"] == "error":
                     yield event

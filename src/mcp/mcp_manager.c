@@ -1,9 +1,9 @@
-
 #define _POSIX_C_SOURCE 200809L
 
 #include "mcp_manager.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdio.h>
@@ -13,1238 +13,1111 @@
 #include <time.h>
 #include <unistd.h>
 
-#define MCP_TIMEOUT 30000
-#define MCP_MAX_MESSAGE (4 * 1024 * 1024)
-#define MCP_SHUTDOWN_TIMEOUT 2000
-#define MCP_PROTOCOL_VERSION "2024-11-05"
+#define RESPONSE_TIMEOUT_MS 10000
+#define SHUTDOWN_GRACE_MS 500
+#define MAX_MESSAGE_SIZE (4 * 1024 * 1024)
+#define MAX_TOOL_PAGES 100
+#define PROTOCOL_VERSION "2025-11-25"
 
-/* ---------------------------------------------------------
- * Active MCP Engine
- * --------------------------------------------------------- */
+static mcp *active_servers = NULL;
+static bool request_timed_out = false;
 
-static MCPEngine *active_engine = NULL;
-
-/* ---------------------------------------------------------
- * Utilities
- * --------------------------------------------------------- */
-
-static char *duplicate_string(const char *value)
+static const char *get_string(const cJSON *object, const char *key)
 {
-    if (value == NULL)
-        return NULL;
+    const cJSON *item = cJSON_GetObjectItemCaseSensitive(object, key);
 
-    size_t length = strlen(value) + 1;
-    char *copy = malloc(length);
-
-    if (copy != NULL)
-        memcpy(copy, value, length);
-
-    return copy;
+    return cJSON_IsString(item) ? item->valuestring : NULL;
 }
 
-
-static MCPServerConfig *find_server(
-    MCPEngine *engine,
-    const char *name
-)
+static long long now_ms(void)
 {
-    if (engine == NULL || name == NULL)
+    struct timespec now;
+
+    clock_gettime(CLOCK_MONOTONIC, &now);
+
+    return (long long)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+static void sleep_ms(long milliseconds)
+{
+    struct timespec delay = {
+        .tv_sec = milliseconds / 1000,
+        .tv_nsec = (milliseconds % 1000) * 1000000
+    };
+
+    nanosleep(&delay, NULL);
+}
+
+static mcp *find_server(const char *id)
+{
+    if (id == NULL || active_servers == NULL)
         return NULL;
 
-    for (size_t i = 0; i < engine->server_count; i++)
+    for (mcp *server = active_servers; server->name != NULL; server++)
     {
-        if (engine->servers[i].name != NULL &&
-            strcmp(engine->servers[i].name, name) == 0)
-            return &engine->servers[i];
+        if (strcmp(server->id, id) == 0)
+            return server;
     }
 
     return NULL;
 }
 
-
-static void close_fd(int *fd)
+static void reset_connection(mcp *server)
 {
-    if (fd != NULL && *fd >= 0)
+    if (server->stdin_fd >= 0)
+        close(server->stdin_fd);
+
+    if (server->stdout_fd >= 0)
+        close(server->stdout_fd);
+
+    free(server->read_buffer);
+    cJSON_Delete(server->tools);
+
+    server->read_buffer = NULL;
+    server->read_length = 0;
+    server->tools = NULL;
+    server->tools_initialized = false;
+    server->stdin_fd = -1;
+    server->stdout_fd = -1;
+    server->pid = -1;
+    server->next_id = 1;
+    server->is_running = false;
+}
+
+static bool wait_for_exit(pid_t pid, int timeout_ms)
+{
+    long long deadline = now_ms() + timeout_ms;
+
+    while (true)
     {
-        close(*fd);
-        *fd = -1;
+        pid_t result = waitpid(pid, NULL, WNOHANG);
+
+        if (result == pid || (result == -1 && errno != EINTR))
+            return true;
+
+        if (now_ms() >= deadline)
+            return false;
+
+        sleep_ms(10);
     }
 }
 
-
-/* ---------------------------------------------------------
- * Configuration Validation
- * --------------------------------------------------------- */
-
-static int validate_string_array(const cJSON *array)
+static void shutdown_server(mcp *server)
 {
-    if (!cJSON_IsArray(array))
-        return -1;
-
-    const cJSON *item;
-
-    cJSON_ArrayForEach(item, array)
+    if (server->pid > 0)
     {
-        if (!cJSON_IsString(item) || item->valuestring == NULL)
-            return -1;
+        if (server->stdin_fd >= 0)
+        {
+            close(server->stdin_fd);
+            server->stdin_fd = -1;
+        }
+
+        if (!wait_for_exit(server->pid, SHUTDOWN_GRACE_MS))
+        {
+            kill(server->pid, SIGTERM);
+
+            if (!wait_for_exit(server->pid, SHUTDOWN_GRACE_MS))
+            {
+                kill(server->pid, SIGKILL);
+
+                while (waitpid(server->pid, NULL, 0) == -1 && errno == EINTR)
+                {
+                }
+            }
+        }
     }
 
-    return 0;
+    reset_connection(server);
 }
 
-
-static int validate_environment(const cJSON *env)
+static void refresh_process_state(mcp *server)
 {
-    if (env == NULL)
-        return 0;
+    if (!server->is_running)
+        return;
 
-    if (!cJSON_IsObject(env))
-        return -1;
+    pid_t result = waitpid(server->pid, NULL, WNOHANG);
 
-    const cJSON *item;
+    if (result == server->pid || (result == -1 && errno == ECHILD))
+        reset_connection(server);
+}
 
-    cJSON_ArrayForEach(item, env)
+static bool wait_for_fd(int fd, short events, long long deadline)
+{
+    while (true)
     {
-        if (item->string == NULL ||
-            !cJSON_IsString(item) ||
-            item->valuestring == NULL)
-            return -1;
+        long long remaining = deadline - now_ms();
+
+        if (remaining <= 0)
+            return false;
+
+        struct pollfd descriptor = { .fd = fd, .events = events };
+
+        int ready = poll(&descriptor, 1, (int)remaining);
+
+        if (ready > 0)
+            return (descriptor.revents & (POLLERR | POLLNVAL)) == 0;
+
+        if (ready == 0 || errno != EINTR)
+            return false;
+    }
+}
+
+static bool write_all(int fd, const char *data, size_t length, long long deadline)
+{
+    size_t offset = 0;
+
+    while (offset < length)
+    {
+        if (!wait_for_fd(fd, POLLOUT, deadline))
+            return false;
+
+        ssize_t written = write(fd, data + offset, length - offset);
+
+        if (written > 0)
+            offset += (size_t)written;
+        else if (written == 0 || (errno != EINTR && errno != EAGAIN))
+            return false;
     }
 
-    return 0;
+    return true;
 }
 
-
-static int load_server(
-    MCPServerConfig *server,
-    const char *name,
-    const cJSON *config
-)
+static bool write_message(mcp *server, const cJSON *message, long long deadline)
 {
-    if (server == NULL || name == NULL ||
-        !cJSON_IsObject(config))
-        return -1;
+    char *json = cJSON_PrintUnformatted(message);
 
-    const cJSON *enabled =
-        cJSON_GetObjectItemCaseSensitive(config, "enabled");
+    if (json == NULL)
+        return false;
 
-    const cJSON *transport =
-        cJSON_GetObjectItemCaseSensitive(config, "transport");
+    bool sent = write_all(server->stdin_fd, json, strlen(json), deadline) &&
+                write_all(server->stdin_fd, "\n", 1, deadline);
 
-    const cJSON *command =
-        cJSON_GetObjectItemCaseSensitive(config, "command");
+    cJSON_free(json);
 
-    const cJSON *args =
-        cJSON_GetObjectItemCaseSensitive(config, "args");
+    return sent;
+}
 
-    const cJSON *env =
-        cJSON_GetObjectItemCaseSensitive(config, "env");
+static char *take_line(mcp *server)
+{
+    if (server->read_length == 0)
+        return NULL;
 
-    if (!cJSON_IsBool(enabled))
-        return -1;
+    char *newline = memchr(server->read_buffer, '\n', server->read_length);
 
-    if (!cJSON_IsString(transport) ||
-        transport->valuestring == NULL)
-        return -1;
+    if (newline == NULL)
+        return NULL;
 
-    if (strcmp(transport->valuestring, "stdio") != 0)
-        return -1;
+    size_t line_length = (size_t)(newline - server->read_buffer);
+    char *line = malloc(line_length + 1);
 
-    if (!cJSON_IsString(command) ||
-        command->valuestring == NULL ||
-        command->valuestring[0] == '\0')
-        return -1;
+    if (line == NULL)
+        return NULL;
 
-    if (args != NULL && validate_string_array(args) != 0)
-        return -1;
+    memcpy(line, server->read_buffer, line_length);
+    line[line_length] = '\0';
 
-    if (validate_environment(env) != 0)
-        return -1;
+    server->read_length -= line_length + 1;
+    memmove(server->read_buffer, newline + 1, server->read_length);
 
-    server->name = duplicate_string(name);
-    server->transport = duplicate_string(transport->valuestring);
-    server->command = duplicate_string(command->valuestring);
+    return line;
+}
 
-    if (server->name == NULL ||
-        server->transport == NULL ||
-        server->command == NULL)
-        return -1;
+static bool fill_read_buffer(mcp *server, long long deadline)
+{
+    char chunk[4096];
 
-    server->enabled = cJSON_IsTrue(enabled);
+    if (!wait_for_fd(server->stdout_fd, POLLIN, deadline))
+        return false;
 
-    /*
-     * These references belong to config_root.
-     * They must not be freed separately.
-     */
-    server->args = args;
-    server->env = env;
+    ssize_t received = read(server->stdout_fd, chunk, sizeof(chunk));
 
+    if (received < 0)
+        return errno == EINTR || errno == EAGAIN;
+
+    if (received == 0 || server->read_length + (size_t)received > MAX_MESSAGE_SIZE)
+        return false;
+
+    char *grown = realloc(server->read_buffer, server->read_length + (size_t)received);
+
+    if (grown == NULL)
+        return false;
+
+    memcpy(grown + server->read_length, chunk, (size_t)received);
+
+    server->read_buffer = grown;
+    server->read_length += (size_t)received;
+
+    return true;
+}
+
+static cJSON *read_message(mcp *server, long long deadline)
+{
+    while (now_ms() < deadline)
+    {
+        char *line = take_line(server);
+
+        if (line == NULL)
+        {
+            if (!fill_read_buffer(server, deadline))
+                return NULL;
+
+            continue;
+        }
+
+        cJSON *message = cJSON_Parse(line);
+
+        free(line);
+
+        if (message != NULL)
+            return message;
+    }
+
+    return NULL;
+}
+
+static cJSON *create_message(const char *method, cJSON *params)
+{
+    cJSON *message = cJSON_CreateObject();
+
+    if (message == NULL ||
+        !cJSON_AddStringToObject(message, "jsonrpc", "2.0") ||
+        !cJSON_AddStringToObject(message, "method", method))
+    {
+        cJSON_Delete(message);
+        cJSON_Delete(params);
+        return NULL;
+    }
+
+    if (params != NULL)
+        cJSON_AddItemToObject(message, "params", params);
+
+    return message;
+}
+
+static bool answer_server_request(mcp *server, const cJSON *request, long long deadline)
+{
+    cJSON *reply = cJSON_CreateObject();
+
+    if (reply == NULL)
+        return false;
+
+    const cJSON *id = cJSON_GetObjectItemCaseSensitive(request, "id");
+
+    cJSON_AddStringToObject(reply, "jsonrpc", "2.0");
+    cJSON_AddItemToObject(reply, "id", cJSON_Duplicate(id, 1));
+
+    if (strcmp(get_string(request, "method"), "ping") == 0)
+    {
+        cJSON_AddObjectToObject(reply, "result");
+    }
+    else
+    {
+        cJSON *error = cJSON_AddObjectToObject(reply, "error");
+
+        cJSON_AddNumberToObject(error, "code", -32601);
+        cJSON_AddStringToObject(error, "message", "Method not found");
+    }
+
+    bool sent = write_message(server, reply, deadline);
+
+    cJSON_Delete(reply);
+
+    return sent;
+}
+
+static cJSON *send_request(mcp *server, const char *method, cJSON *params)
+{
+    request_timed_out = false;
+
+    int request_id = server->next_id++;
+    long long deadline = now_ms() + RESPONSE_TIMEOUT_MS;
+    cJSON *request = create_message(method, params);
+
+    if (request == NULL)
+        return NULL;
+
+    bool sent = cJSON_AddNumberToObject(request, "id", request_id) &&
+                write_message(server, request, deadline);
+
+    cJSON_Delete(request);
+
+    while (sent)
+    {
+        cJSON *message = read_message(server, deadline);
+
+        if (message == NULL)
+            break;
+
+        const cJSON *id = cJSON_GetObjectItemCaseSensitive(message, "id");
+
+        if (get_string(message, "method") != NULL)
+        {
+            if (id != NULL)
+                sent = answer_server_request(server, message, deadline);
+        }
+        else if (cJSON_IsNumber(id) && id->valuedouble == request_id)
+        {
+            return message;
+        }
+
+        cJSON_Delete(message);
+    }
+
+    request_timed_out = now_ms() >= deadline;
+    shutdown_server(server);
+
+    return NULL;
+}
+
+static cJSON *request_result(mcp *server, const char *method, cJSON *params)
+{
+    cJSON *response = send_request(server, method, params);
+
+    if (response == NULL)
+        return NULL;
+
+    cJSON *result = NULL;
+
+    if (cJSON_GetObjectItemCaseSensitive(response, "error") == NULL)
+        result = cJSON_DetachItemFromObjectCaseSensitive(response, "result");
+
+    cJSON_Delete(response);
+
+    if (!cJSON_IsObject(result))
+    {
+        cJSON_Delete(result);
+        return NULL;
+    }
+
+    return result;
+}
+
+static bool initialize_connection(mcp *server)
+{
+    cJSON *params = cJSON_CreateObject();
+
+    if (params == NULL)
+        return false;
+
+    cJSON_AddStringToObject(params, "protocolVersion", PROTOCOL_VERSION);
+    cJSON_AddObjectToObject(params, "capabilities");
+
+    cJSON *client_info = cJSON_AddObjectToObject(params, "clientInfo");
+
+    cJSON_AddStringToObject(client_info, "name", "IRUS");
+    cJSON_AddStringToObject(client_info, "version", "0.1.0");
+
+    cJSON *result = request_result(server, "initialize", params);
+
+    if (result == NULL)
+        return false;
+
+    cJSON_Delete(result);
+
+    cJSON *notification = create_message("notifications/initialized", NULL);
+
+    if (notification == NULL)
+        return false;
+
+    bool sent = write_message(server, notification, now_ms() + RESPONSE_TIMEOUT_MS);
+
+    cJSON_Delete(notification);
+
+    return sent;
+}
+
+static cJSON *fetch_all_tools(mcp *server)
+{
+    cJSON *all_tools = cJSON_CreateArray();
+    char *cursor = NULL;
+
+    for (int page = 0; all_tools != NULL && page < MAX_TOOL_PAGES; page++)
+    {
+        cJSON *params = cJSON_CreateObject();
+
+        if (params == NULL)
+            break;
+
+        if (cursor != NULL)
+            cJSON_AddStringToObject(params, "cursor", cursor);
+
+        free(cursor);
+        cursor = NULL;
+
+        cJSON *result = request_result(server, "tools/list", params);
+        cJSON *tools = cJSON_GetObjectItemCaseSensitive(result, "tools");
+
+        if (!cJSON_IsArray(tools))
+        {
+            cJSON_Delete(result);
+            break;
+        }
+
+        while (tools->child != NULL)
+            cJSON_AddItemToArray(all_tools, cJSON_DetachItemViaPointer(tools, tools->child));
+
+        const char *next_cursor = get_string(result, "nextCursor");
+
+        if (next_cursor == NULL)
+        {
+            cJSON_Delete(result);
+            return all_tools;
+        }
+
+        cursor = strdup(next_cursor);
+        cJSON_Delete(result);
+
+        if (cursor == NULL)
+            break;
+    }
+
+    free(cursor);
+    cJSON_Delete(all_tools);
+
+    return NULL;
+}
+
+static bool is_string_collection(const cJSON *collection)
+{
+    const cJSON *item = NULL;
+
+    cJSON_ArrayForEach(item, collection)
+    {
+        if (!cJSON_IsString(item))
+            return false;
+    }
+
+    return true;
+}
+
+static cJSON *copy_or_create(const cJSON *source, bool is_array)
+{
+    if (source != NULL)
+        return cJSON_Duplicate(source, 1);
+
+    return is_array ? cJSON_CreateArray() : cJSON_CreateObject();
+}
+
+static bool parse_server(mcp *server, const cJSON *entry)
+{
     server->pid = -1;
     server->stdin_fd = -1;
     server->stdout_fd = -1;
     server->next_id = 1;
-    server->running = false;
+    server->name = strdup(entry->string);
 
-    return 0;
+    size_t name_length = server->name != NULL ? strlen(server->name) : 0;
+
+    if (name_length == 0 || strstr(server->name, "__") != NULL || server->name[name_length - 1] == '_')
+        return false;
+
+    const char *id = get_string(entry, "id");
+    const char *description = get_string(entry, "description");
+    const char *transport = get_string(entry, "transport");
+    const char *command = get_string(entry, "command");
+
+    const cJSON *args = cJSON_GetObjectItemCaseSensitive(entry, "args");
+    const cJSON *env = cJSON_GetObjectItemCaseSensitive(entry, "env");
+    const cJSON *capabilities = cJSON_GetObjectItemCaseSensitive(entry, "capabilities");
+
+    if (id == NULL || id[0] == '\0' || description == NULL || transport == NULL ||
+        (args != NULL && (!cJSON_IsArray(args) || !is_string_collection(args))) ||
+        (env != NULL && (!cJSON_IsObject(env) || !is_string_collection(env))) ||
+        (capabilities != NULL && !cJSON_IsArray(capabilities)) ||
+        (strcmp(transport, "stdio") == 0 && (command == NULL || command[0] == '\0')))
+    {
+        return false;
+    }
+
+    server->id = strdup(id);
+    server->description = strdup(description);
+    server->transport = strdup(transport);
+    server->command = strdup(command != NULL ? command : "");
+    server->args = copy_or_create(args, true);
+    server->env = copy_or_create(env, false);
+    server->capabilities = copy_or_create(capabilities, true);
+    server->enabled = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(entry, "enabled"));
+
+    return server->id && server->description && server->transport && server->command &&
+           server->args && server->env && server->capabilities;
 }
 
-
-/* ---------------------------------------------------------
- * Configuration Initialization
- * --------------------------------------------------------- */
-
-int mcp_engine_initialize(
-    MCPEngine *engine,
-    const char *config_path
-)
+static cJSON *load_json_file(const char *path)
 {
-    if (engine == NULL || config_path == NULL)
-        return -1;
-
-    memset(engine, 0, sizeof(*engine));
-
-    FILE *file = fopen(config_path, "rb");
+    FILE *file = fopen(path, "rb");
 
     if (file == NULL)
-    {
-        fprintf(stderr, "[MCP] Cannot open configuration: %s\n",
-                config_path);
-        return -1;
-    }
-
-    if (fseek(file, 0, SEEK_END) != 0)
-    {
-        fclose(file);
-        return -1;
-    }
-
-    long file_size = ftell(file);
-
-    if (file_size <= 0 ||
-        fseek(file, 0, SEEK_SET) != 0)
-    {
-        fclose(file);
-        return -1;
-    }
-
-    char *buffer = malloc((size_t)file_size + 1);
-
-    if (buffer == NULL)
-    {
-        fclose(file);
-        return -1;
-    }
-
-    size_t bytes_read =
-        fread(buffer, 1, (size_t)file_size, file);
-
-    fclose(file);
-
-    if (bytes_read != (size_t)file_size)
-    {
-        free(buffer);
-        return -1;
-    }
-
-    buffer[bytes_read] = '\0';
-
-    engine->config_root = cJSON_Parse(buffer);
-
-    free(buffer);
-
-    if (engine->config_root == NULL)
-    {
-        fprintf(stderr, "[MCP] Invalid JSON configuration.\n");
-        return -1;
-    }
-
-    const cJSON *servers =
-        cJSON_GetObjectItemCaseSensitive(
-            engine->config_root,
-            "servers"
-        );
-
-    if (!cJSON_IsObject(servers))
-        goto error;
-
-    size_t count = (size_t)cJSON_GetArraySize(servers);
-
-    if (count > 0)
-    {
-        engine->servers = calloc(
-            count,
-            sizeof(MCPServerConfig)
-        );
-
-        if (engine->servers == NULL)
-            goto error;
-    }
-
-    const cJSON *item;
-    size_t index = 0;
-
-    cJSON_ArrayForEach(item, servers)
-    {
-        if (item->string == NULL)
-            goto error;
-
-        /*
-         * Include the current entry in cleanup even if
-         * load_server() fails partway through allocation.
-         */
-        engine->server_count = index + 1;
-
-        if (load_server(
-                &engine->servers[index],
-                item->string,
-                item
-            ) != 0)
-            goto error;
-
-        index++;
-    }
-
-    /*
-     * Register the engine only after successful loading.
-     * No MCP processes are launched here.
-     */
-    active_engine = engine;
-
-    printf("[MCP] Loaded %zu server configurations.\n", count);
-
-    return 0;
-
-error:
-    fprintf(stderr, "[MCP] Configuration validation failed.\n");
-
-    mcp_engine_cleanup(engine);
-
-    return -1;
-}
-
-
-/* ---------------------------------------------------------
- * Process Argument Construction
- * --------------------------------------------------------- */
-
-static char **build_argv(const MCPServerConfig *server)
-{
-    if (server == NULL)
         return NULL;
 
-    size_t arg_count = server->args != NULL
-        ? (size_t)cJSON_GetArraySize(server->args)
-        : 0;
+    char *buffer = malloc(MAX_MESSAGE_SIZE + 1);
+    cJSON *root = NULL;
 
-    char **argv = calloc(arg_count + 2, sizeof(char *));
+    if (buffer != NULL)
+    {
+        size_t length = fread(buffer, 1, MAX_MESSAGE_SIZE, file);
+
+        if (!ferror(file) && feof(file))
+        {
+            buffer[length] = '\0';
+            root = cJSON_Parse(buffer);
+        }
+    }
+
+    free(buffer);
+    fclose(file);
+
+    return root;
+}
+
+static mcp *build_registry(const cJSON *entries)
+{
+    mcp *servers = calloc((size_t)cJSON_GetArraySize(entries) + 1, sizeof(mcp));
+
+    if (servers == NULL)
+        return NULL;
+
+    size_t count = 0;
+    const cJSON *entry = NULL;
+
+    cJSON_ArrayForEach(entry, entries)
+    {
+        mcp *server = &servers[count++];
+        bool valid = cJSON_IsObject(entry) && parse_server(server, entry);
+
+        for (size_t i = 0; valid && i + 1 < count; i++)
+            valid = strcmp(servers[i].id, server->id) != 0;
+
+        if (!valid)
+        {
+            mcp_manager_free_servers(servers);
+            return NULL;
+        }
+    }
+
+    return servers;
+}
+
+mcp *mcp_manager_get_servers(const char *config_file_path)
+{
+    if (config_file_path == NULL)
+        return NULL;
+
+    for (mcp *server = active_servers; server != NULL && server->name != NULL; server++)
+    {
+        refresh_process_state(server);
+
+        if (server->is_running)
+            return NULL;
+    }
+
+    cJSON *root = load_json_file(config_file_path);
+    const cJSON *entries = cJSON_GetObjectItemCaseSensitive(root, "servers");
+    mcp *servers = cJSON_IsObject(entries) ? build_registry(entries) : NULL;
+
+    cJSON_Delete(root);
+
+    if (servers == NULL)
+        return NULL;
+
+    mcp_manager_free_servers(active_servers);
+    active_servers = servers;
+
+    return active_servers;
+}
+
+void mcp_manager_free_servers(mcp *servers)
+{
+    if (servers == NULL)
+        return;
+
+    for (mcp *server = servers; server->name != NULL; server++)
+    {
+        shutdown_server(server);
+
+        free(server->id);
+        free(server->name);
+        free(server->description);
+        free(server->transport);
+        free(server->command);
+
+        cJSON_Delete(server->capabilities);
+        cJSON_Delete(server->args);
+        cJSON_Delete(server->env);
+    }
+
+    if (servers == active_servers)
+        active_servers = NULL;
+
+    free(servers);
+}
+
+static void close_pipe(int descriptors[2])
+{
+    for (int i = 0; i < 2; i++)
+    {
+        if (descriptors[i] >= 0)
+            close(descriptors[i]);
+    }
+}
+
+static bool create_pipe(int descriptors[2])
+{
+    int original[2];
+
+    if (pipe(original) == -1)
+        return false;
+
+    descriptors[0] = fcntl(original[0], F_DUPFD_CLOEXEC, 3);
+    descriptors[1] = fcntl(original[1], F_DUPFD_CLOEXEC, 3);
+
+    close_pipe(original);
+
+    if (descriptors[0] >= 0 && descriptors[1] >= 0)
+        return true;
+
+    close_pipe(descriptors);
+
+    return false;
+}
+
+static void ignore_broken_pipe_signal(void)
+{
+    struct sigaction current;
+
+    if (sigaction(SIGPIPE, NULL, &current) == 0 && current.sa_handler == SIG_DFL)
+        signal(SIGPIPE, SIG_IGN);
+}
+
+static char **build_argument_list(const mcp *server)
+{
+    size_t count = (size_t)cJSON_GetArraySize(server->args);
+    char **argv = calloc(count + 2, sizeof(char *));
 
     if (argv == NULL)
         return NULL;
 
     argv[0] = server->command;
 
-    for (size_t i = 0; i < arg_count; i++)
-    {
-        const cJSON *arg =
-            cJSON_GetArrayItem(server->args, (int)i);
+    size_t index = 1;
+    const cJSON *argument = NULL;
 
-        if (!cJSON_IsString(arg) || arg->valuestring == NULL)
-        {
-            free(argv);
-            return NULL;
-        }
-
-        argv[i + 1] = arg->valuestring;
-    }
-
-    argv[arg_count + 1] = NULL;
+    cJSON_ArrayForEach(argument, server->args)
+        argv[index++] = argument->valuestring;
 
     return argv;
 }
 
-
-/* ---------------------------------------------------------
- * Process Shutdown
- * --------------------------------------------------------- */
-
-int mcp_engine_stop_server(
-    MCPEngine *engine,
-    const char *mcp
-)
+static void run_child(const mcp *server, char **argv, int input_fd, int output_fd)
 {
-    MCPServerConfig *server = find_server(engine, mcp);
+    signal(SIGPIPE, SIG_DFL);
+
+    if (dup2(input_fd, STDIN_FILENO) == -1 || dup2(output_fd, STDOUT_FILENO) == -1)
+        _exit(127);
+
+    const cJSON *variable = NULL;
+
+    cJSON_ArrayForEach(variable, server->env)
+    {
+        if (setenv(variable->string, variable->valuestring, 1) == -1)
+            _exit(127);
+    }
+
+    execvp(server->command, argv);
+    _exit(127);
+}
+
+int mcp_manager_start_server(const char *id)
+{
+    mcp *server = find_server(id);
+
+    if (server == NULL || !server->enabled || strcmp(server->transport, "stdio") != 0)
+        return -1;
+
+    refresh_process_state(server);
+
+    if (server->is_running)
+        return 0;
+
+    char **argv = build_argument_list(server);
+    int input_pipe[2] = { -1, -1 };
+    int output_pipe[2] = { -1, -1 };
+    pid_t pid = -1;
+
+    ignore_broken_pipe_signal();
+
+    if (argv != NULL && create_pipe(input_pipe) && create_pipe(output_pipe) &&
+        fcntl(input_pipe[1], F_SETFL, O_NONBLOCK) != -1)
+    {
+        pid = fork();
+    }
+
+    if (pid == 0)
+        run_child(server, argv, input_pipe[0], output_pipe[1]);
+
+    free(argv);
+
+    if (pid == -1)
+    {
+        close_pipe(input_pipe);
+        close_pipe(output_pipe);
+        return -1;
+    }
+
+    close(input_pipe[0]);
+    close(output_pipe[1]);
+
+    server->pid = pid;
+    server->stdin_fd = input_pipe[1];
+    server->stdout_fd = output_pipe[0];
+    server->is_running = true;
+
+    return 0;
+}
+
+int mcp_manager_stop_server(const char *id)
+{
+    mcp *server = find_server(id);
 
     if (server == NULL)
         return -1;
 
-    if (!server->running)
-        return 0;
-
-    close_fd(&server->stdin_fd);
-    close_fd(&server->stdout_fd);
-
-    if (server->pid > 0)
-    {
-        pid_t pid = server->pid;
-
-        if (kill(pid, SIGTERM) != 0 && errno != ESRCH)
-            return -1;
-
-        int status;
-        pid_t result = -1;
-
-        struct timespec delay = {
-            .tv_sec = 0,
-            .tv_nsec = 100000000
-        };
-
-        int attempts = MCP_SHUTDOWN_TIMEOUT / 100;
-
-        for (int i = 0; i < attempts; i++)
-        {
-            result = waitpid(pid, &status, WNOHANG);
-
-            if (result == pid ||
-                (result < 0 && errno == ECHILD))
-                break;
-
-            if (result < 0 && errno != EINTR)
-                break;
-
-            nanosleep(&delay, NULL);
-        }
-
-        if (result == 0)
-        {
-            kill(pid, SIGKILL);
-
-            do
-            {
-                result = waitpid(pid, &status, 0);
-            }
-            while (result < 0 && errno == EINTR);
-        }
-
-        if (result < 0 && errno != ECHILD)
-            return -1;
-    }
-
-    server->pid = -1;
-    server->running = false;
+    shutdown_server(server);
 
     return 0;
 }
 
-
-/* ---------------------------------------------------------
- * JSON-RPC Communication
- * --------------------------------------------------------- */
-
-static int write_all(
-    int fd,
-    const char *data,
-    size_t length
-)
+cJSON *mcp_manager_get_status(const char *id)
 {
-    size_t sent = 0;
+    mcp *server = find_server(id);
 
-    while (sent < length)
-    {
-        ssize_t n = write(
-            fd,
-            data + sent,
-            length - sent
-        );
+    if (server == NULL)
+        return NULL;
 
-        if (n < 0 && errno == EINTR)
-            continue;
+    refresh_process_state(server);
 
-        if (n <= 0)
-            return -1;
+    cJSON *status = cJSON_CreateObject();
 
-        sent += (size_t)n;
-    }
+    if (status == NULL)
+        return NULL;
 
-    return 0;
+    cJSON_AddStringToObject(status, "id", server->id);
+    cJSON_AddStringToObject(status, "transport", server->transport);
+    cJSON_AddStringToObject(status, "description", server->description);
+    cJSON_AddItemToObject(status, "capabilities", cJSON_Duplicate(server->capabilities, 1));
+    cJSON_AddBoolToObject(status, "enabled", server->enabled);
+    cJSON_AddBoolToObject(status, "is_running", server->is_running);
+    cJSON_AddNumberToObject(status, "tool_count", cJSON_GetArraySize(server->tools));
+
+    return status;
 }
 
-
-static int send_message(
-    MCPServerConfig *server,
-    cJSON *message
-)
+cJSON *mcp_manager_get_tools(const char *id)
 {
-    if (server == NULL || message == NULL)
+    if (mcp_manager_start_server(id) != 0)
+        return NULL;
+
+    mcp *server = find_server(id);
+
+    if (!server->tools_initialized)
     {
-        cJSON_Delete(message);
-        return -1;
+        cJSON *tools = initialize_connection(server) ? fetch_all_tools(server) : NULL;
+
+        if (tools == NULL)
+        {
+            shutdown_server(server);
+            return NULL;
+        }
+
+        server->tools = tools;
+        server->tools_initialized = true;
     }
 
-    char *json = cJSON_PrintUnformatted(message);
+    return cJSON_Duplicate(server->tools, 1);
+}
 
-    cJSON_Delete(message);
+static bool has_tool(const cJSON *tools, const char *tool_name)
+{
+    const cJSON *tool = NULL;
 
-    if (json == NULL)
-        return -1;
+    cJSON_ArrayForEach(tool, tools)
+    {
+        const char *name = get_string(tool, "name");
 
-    size_t length = strlen(json);
+        if (name != NULL && strcmp(name, tool_name) == 0)
+            return true;
+    }
 
-    int result = write_all(
-        server->stdin_fd,
-        json,
-        length
-    );
+    return false;
+}
 
-    if (result == 0)
-        result = write_all(server->stdin_fd, "\n", 1);
+static cJSON *create_call_params(const char *tool_name, const cJSON *arguments)
+{
+    cJSON *params = cJSON_CreateObject();
 
-    free(json);
+    if (params == NULL)
+        return NULL;
+
+    cJSON *copy = copy_or_create(arguments, false);
+
+    if (!cJSON_AddStringToObject(params, "name", tool_name) || copy == NULL)
+    {
+        cJSON_Delete(copy);
+        cJSON_Delete(params);
+        return NULL;
+    }
+
+    cJSON_AddItemToObject(params, "arguments", copy);
+
+    return params;
+}
+
+static char *extract_text(const cJSON *result)
+{
+    const cJSON *content = cJSON_GetObjectItemCaseSensitive(result, "content");
+    const cJSON *item = NULL;
+    size_t length = 0;
+
+    if (!cJSON_IsArray(content) || content->child == NULL ||
+        cJSON_GetObjectItemCaseSensitive(result, "structuredContent") != NULL)
+        return cJSON_PrintUnformatted(result);
+
+    cJSON_ArrayForEach(item, content)
+    {
+        const char *type = get_string(item, "type");
+        const char *text = get_string(item, "text");
+
+        if (type == NULL || strcmp(type, "text") != 0 || text == NULL)
+            return cJSON_PrintUnformatted(result);
+
+        length += strlen(text) + 1;
+    }
+
+    char *joined = malloc(length);
+
+    if (joined == NULL)
+        return NULL;
+
+    char *end = joined;
+
+    cJSON_ArrayForEach(item, content)
+    {
+        const char *text = get_string(item, "text");
+        size_t size = strlen(text);
+
+        if (item != content->child)
+            *end++ = '\n';
+
+        memcpy(end, text, size);
+        end += size;
+    }
+
+    *end = '\0';
+
+    return joined;
+}
+
+static tool_result convert_response(const cJSON *response)
+{
+    const cJSON *error = cJSON_GetObjectItemCaseSensitive(response, "error");
+
+    if (error != NULL)
+    {
+        const cJSON *code = cJSON_GetObjectItemCaseSensitive(error, "code");
+        const char *message = get_string(error, "message");
+        bool bad_arguments = cJSON_IsNumber(code) && code->valuedouble == -32602;
+
+        return tool_result_failure(
+            bad_arguments ? TOOL_INVALID_ARGUMENTS : TOOL_FAILED,
+            "%s",
+            message != NULL ? message : "The server returned an error");
+    }
+
+    const cJSON *result = cJSON_GetObjectItemCaseSensitive(response, "result");
+
+    if (!cJSON_IsObject(result))
+        return tool_result_failure(TOOL_FAILED, "The server sent an invalid response");
+
+    char *text = extract_text(result);
+
+    if (text == NULL)
+        return tool_result_failure(TOOL_INTERNAL_ERROR, "Could not read the tool result");
+
+    bool failed = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(result, "isError"));
+    tool_result converted = failed ? tool_result_failure(TOOL_FAILED, "%s", text)
+                                   : tool_result_success(text);
+
+    free(text);
+
+    return converted;
+}
+
+tool_result mcp_manager_execute_tool(const char *id, const char *tool_name, const cJSON *arguments)
+{
+    if (tool_name == NULL || tool_name[0] == '\0')
+        return tool_result_failure(TOOL_INVALID_ARGUMENTS, "Tool name is required");
+
+    if (arguments != NULL && !cJSON_IsObject(arguments))
+        return tool_result_failure(TOOL_INVALID_ARGUMENTS, "Arguments must be a JSON object");
+
+    mcp *server = find_server(id);
+
+    if (server == NULL)
+        return tool_result_failure(TOOL_UNKNOWN, "No MCP server with id '%s'", id != NULL ? id : "");
+
+    cJSON *tools = mcp_manager_get_tools(id);
+
+    if (tools == NULL)
+        return tool_result_failure(TOOL_SERVER_UNAVAILABLE,
+                                   "Server '%s' could not be started or initialized", server->name);
+
+    bool found = has_tool(tools, tool_name);
+
+    cJSON_Delete(tools);
+
+    if (!found)
+        return tool_result_failure(TOOL_UNKNOWN, "Server '%s' has no tool '%s'", server->name, tool_name);
+
+    cJSON *params = create_call_params(tool_name, arguments);
+
+    if (params == NULL)
+        return tool_result_failure(TOOL_INTERNAL_ERROR, "Out of memory");
+
+    cJSON *response = send_request(server, "tools/call", params);
+
+    if (response == NULL && request_timed_out)
+        return tool_result_failure(TOOL_TIMEOUT,
+                                   "No reply from server '%s' after %d s; the action may have taken effect",
+                                   server->name, RESPONSE_TIMEOUT_MS / 1000);
+
+    if (response == NULL)
+        return tool_result_failure(TOOL_SERVER_UNAVAILABLE,
+                                   "Lost connection to server '%s'; the action may have taken effect",
+                                   server->name);
+
+    tool_result result = convert_response(response);
+
+    cJSON_Delete(response);
 
     return result;
 }
 
-
-static char *read_line(MCPServerConfig *server)
+int mcp_engine_initialize(MCPEngine *engine, const char *config_file_path)
 {
-    if (server == NULL || server->stdout_fd < 0)
-        return NULL;
+    if (engine == NULL || config_file_path == NULL)
+        return -1;
 
-    size_t capacity = 1024;
-    size_t used = 0;
+    engine->config_file_path = config_file_path;
+    engine->servers = mcp_manager_get_servers(config_file_path);
 
-    char *buffer = malloc(capacity);
-
-    if (buffer == NULL)
-        return NULL;
-
-    while (used < MCP_MAX_MESSAGE)
-    {
-        struct pollfd pfd = {
-            .fd = server->stdout_fd,
-            .events = POLLIN
-        };
-
-        int result;
-
-        do
-        {
-            result = poll(&pfd, 1, MCP_TIMEOUT);
-        }
-        while (result < 0 && errno == EINTR);
-
-        if (result <= 0)
-            break;
-
-        if (pfd.revents & (POLLERR | POLLNVAL))
-            break;
-
-        if (!(pfd.revents & (POLLIN | POLLHUP)))
-            break;
-
-        char ch;
-
-        ssize_t n = read(server->stdout_fd, &ch, 1);
-
-        if (n < 0 && errno == EINTR)
-            continue;
-
-        if (n <= 0)
-            break;
-
-        if (ch == '\n')
-        {
-            buffer[used] = '\0';
-            return buffer;
-        }
-
-        if (used + 1 >= capacity)
-        {
-            size_t new_capacity = capacity * 2;
-
-            if (new_capacity > MCP_MAX_MESSAGE)
-                new_capacity = MCP_MAX_MESSAGE;
-
-            char *new_buffer = realloc(buffer, new_capacity);
-
-            if (new_buffer == NULL)
-                break;
-
-            buffer = new_buffer;
-            capacity = new_capacity;
-        }
-
-        buffer[used++] = ch;
-    }
-
-    free(buffer);
-
-    return NULL;
+    return engine->servers != NULL ? 0 : -1;
 }
-
-
-/* ---------------------------------------------------------
- * JSON-RPC Requests
- * --------------------------------------------------------- */
-
-static cJSON *mcp_request(
-    MCPServerConfig *server,
-    const char *method,
-    const cJSON *params
-)
-{
-    if (server == NULL ||
-        !server->running ||
-        method == NULL)
-        return NULL;
-
-    int id = server->next_id++;
-
-    cJSON *request = cJSON_CreateObject();
-
-    if (request == NULL)
-        return NULL;
-
-    if (cJSON_AddStringToObject(
-            request, "jsonrpc", "2.0") == NULL ||
-        cJSON_AddNumberToObject(
-            request, "id", id) == NULL ||
-        cJSON_AddStringToObject(
-            request, "method", method) == NULL)
-    {
-        cJSON_Delete(request);
-        return NULL;
-    }
-
-    if (params != NULL)
-    {
-        cJSON *params_copy = cJSON_Duplicate(params, 1);
-
-        if (params_copy == NULL)
-        {
-            cJSON_Delete(request);
-            return NULL;
-        }
-
-        if (!cJSON_AddItemToObject(
-                request, "params", params_copy))
-        {
-            cJSON_Delete(params_copy);
-            cJSON_Delete(request);
-            return NULL;
-        }
-    }
-
-    if (send_message(server, request) != 0)
-        return NULL;
-
-    while (1)
-    {
-        char *line = read_line(server);
-
-        if (line == NULL)
-            return NULL;
-
-        cJSON *response = cJSON_Parse(line);
-
-        free(line);
-
-        if (response == NULL)
-            continue;
-
-        const cJSON *response_id =
-            cJSON_GetObjectItemCaseSensitive(response, "id");
-
-        if (!cJSON_IsNumber(response_id) ||
-            response_id->valueint != id)
-        {
-            cJSON_Delete(response);
-            continue;
-        }
-
-        const cJSON *error =
-            cJSON_GetObjectItemCaseSensitive(response, "error");
-
-        if (error != NULL)
-        {
-            cJSON_Delete(response);
-            return NULL;
-        }
-
-        const cJSON *result =
-            cJSON_GetObjectItemCaseSensitive(response, "result");
-
-        if (result == NULL)
-        {
-            cJSON_Delete(response);
-            return NULL;
-        }
-
-        cJSON *result_copy = cJSON_Duplicate(result, 1);
-
-        cJSON_Delete(response);
-
-        return result_copy;
-    }
-}
-
-
-static int send_notification(
-    MCPServerConfig *server,
-    const char *method
-)
-{
-    if (server == NULL || method == NULL)
-        return -1;
-
-    cJSON *notification = cJSON_CreateObject();
-
-    if (notification == NULL)
-        return -1;
-
-    if (cJSON_AddStringToObject(
-            notification, "jsonrpc", "2.0") == NULL ||
-        cJSON_AddStringToObject(
-            notification, "method", method) == NULL)
-    {
-        cJSON_Delete(notification);
-        return -1;
-    }
-
-    return send_message(server, notification);
-}
-
-
-/* ---------------------------------------------------------
- * MCP Initialization
- * --------------------------------------------------------- */
-
-int mcp_engine_run_server(
-    MCPEngine *engine,
-    const char *mcp
-)
-{
-    MCPServerConfig *server = find_server(engine, mcp);
-
-    if (server == NULL || !server->enabled)
-        return -1;
-
-    if (server->running)
-        return 0;
-
-    int to_child[2] = {-1, -1};
-    int from_child[2] = {-1, -1};
-
-    if (pipe(to_child) != 0)
-        return -1;
-
-    if (pipe(from_child) != 0)
-    {
-        close(to_child[0]);
-        close(to_child[1]);
-        return -1;
-    }
-
-    char **argv = build_argv(server);
-
-    if (argv == NULL)
-    {
-        close(to_child[0]);
-        close(to_child[1]);
-        close(from_child[0]);
-        close(from_child[1]);
-        return -1;
-    }
-
-    pid_t pid = fork();
-
-    if (pid < 0)
-    {
-        free(argv);
-        close(to_child[0]);
-        close(to_child[1]);
-        close(from_child[0]);
-        close(from_child[1]);
-        return -1;
-    }
-
-    if (pid == 0)
-    {
-        if (dup2(to_child[0], STDIN_FILENO) < 0 ||
-            dup2(from_child[1], STDOUT_FILENO) < 0)
-            _exit(127);
-
-        close(to_child[0]);
-        close(to_child[1]);
-        close(from_child[0]);
-        close(from_child[1]);
-
-        if (server->env != NULL)
-        {
-            const cJSON *item;
-
-            cJSON_ArrayForEach(item, server->env)
-            {
-                if (setenv(
-                        item->string,
-                        item->valuestring,
-                        1
-                    ) != 0)
-                    _exit(127);
-            }
-        }
-
-        execvp(server->command, argv);
-
-        _exit(127);
-    }
-
-    free(argv);
-
-    close(to_child[0]);
-    close(from_child[1]);
-
-    server->pid = pid;
-    server->stdin_fd = to_child[1];
-    server->stdout_fd = from_child[0];
-    server->running = true;
-    server->next_id = 1;
-
-    /* Build initialize parameters. */
-
-    cJSON *params = cJSON_CreateObject();
-    cJSON *capabilities = cJSON_CreateObject();
-    cJSON *client_info = cJSON_CreateObject();
-
-    if (params == NULL ||
-        capabilities == NULL ||
-        client_info == NULL)
-    {
-        cJSON_Delete(params);
-        cJSON_Delete(capabilities);
-        cJSON_Delete(client_info);
-
-        mcp_engine_stop_server(engine, mcp);
-        return -1;
-    }
-
-    if (cJSON_AddStringToObject(
-            params,
-            "protocolVersion",
-            MCP_PROTOCOL_VERSION
-        ) == NULL ||
-        !cJSON_AddItemToObject(
-            params,
-            "capabilities",
-            capabilities
-        ))
-    {
-        cJSON_Delete(capabilities);
-        cJSON_Delete(client_info);
-        cJSON_Delete(params);
-
-        mcp_engine_stop_server(engine, mcp);
-        return -1;
-    }
-
-    if (cJSON_AddStringToObject(
-            client_info, "name", "IRUS") == NULL ||
-        cJSON_AddStringToObject(
-            client_info, "version", "0.1.0") == NULL ||
-        !cJSON_AddItemToObject(
-            params, "clientInfo", client_info))
-    {
-        cJSON_Delete(client_info);
-        cJSON_Delete(params);
-
-        mcp_engine_stop_server(engine, mcp);
-        return -1;
-    }
-
-    cJSON *result = mcp_request(
-        server,
-        "initialize",
-        params
-    );
-
-    cJSON_Delete(params);
-
-    if (result == NULL)
-    {
-        fprintf(stderr, "[MCP] Initialization failed: %s\n", mcp);
-        mcp_engine_stop_server(engine, mcp);
-        return -1;
-    }
-
-    cJSON_Delete(result);
-
-    if (send_notification(
-            server,
-            "notifications/initialized"
-        ) != 0)
-    {
-        mcp_engine_stop_server(engine, mcp);
-        return -1;
-    }
-
-    printf("[MCP] Server started: %s\n", mcp);
-
-    return 0;
-}
-
-
-/* ---------------------------------------------------------
- * Get MCP Tools
- *
- * Standalone interface.
- * Starts the selected server only when needed.
- * --------------------------------------------------------- */
-
-cJSON *mcp_engine_get_tools(const char *mcp)
-{
-    MCPServerConfig *server = find_server(active_engine, mcp);
-
-    if (server == NULL || !server->enabled)
-        return NULL;
-
-    if (!server->running)
-    {
-        if (mcp_engine_run_server(active_engine, mcp) != 0)
-            return NULL;
-
-        server = find_server(active_engine, mcp);
-
-        if (server == NULL)
-            return NULL;
-    }
-
-    cJSON *result = mcp_request(
-        server,
-        "tools/list",
-        NULL
-    );
-
-    if (result == NULL)
-        return NULL;
-
-    const cJSON *tools =
-        cJSON_GetObjectItemCaseSensitive(result, "tools");
-
-    if (!cJSON_IsArray(tools))
-    {
-        cJSON_Delete(result);
-        return NULL;
-    }
-
-    cJSON *tools_copy = cJSON_Duplicate(tools, 1);
-
-    cJSON_Delete(result);
-
-    return tools_copy;
-}
-
-
-/* ---------------------------------------------------------
- * Get All MCP Servers
- *
- * Standalone interface.
- * Does not launch any server.
- * --------------------------------------------------------- */
-
-cJSON *mcp_engine_get_server_info(void)
-{
-    const MCPEngine *engine = active_engine;
-
-    if (engine == NULL)
-        return NULL;
-
-    cJSON *root = cJSON_CreateObject();
-    cJSON *servers = cJSON_CreateObject();
-
-    if (root == NULL || servers == NULL)
-    {
-        cJSON_Delete(root);
-        cJSON_Delete(servers);
-        return NULL;
-    }
-
-    if (!cJSON_AddItemToObject(root, "servers", servers))
-    {
-        cJSON_Delete(servers);
-        cJSON_Delete(root);
-        return NULL;
-    }
-
-    const cJSON *config_servers =
-        cJSON_GetObjectItemCaseSensitive(
-            engine->config_root,
-            "servers"
-        );
-
-    if (!cJSON_IsObject(config_servers))
-    {
-        cJSON_Delete(root);
-        return NULL;
-    }
-
-    for (size_t i = 0; i < engine->server_count; i++)
-    {
-        const MCPServerConfig *server = &engine->servers[i];
-
-        if (!server->enabled)
-            continue;
-
-        const cJSON *server_config =
-            cJSON_GetObjectItemCaseSensitive(
-                config_servers,
-                server->name
-            );
-
-        if (!cJSON_IsObject(server_config))
-            continue;
-
-        const cJSON *description =
-            cJSON_GetObjectItemCaseSensitive(
-                server_config,
-                "description"
-            );
-
-        const cJSON *capabilities =
-            cJSON_GetObjectItemCaseSensitive(
-                server_config,
-                "capabilities"
-            );
-
-        cJSON *entry = cJSON_CreateObject();
-        cJSON *capabilities_copy = NULL;
-
-        if (entry == NULL)
-        {
-            cJSON_Delete(root);
-            return NULL;
-        }
-
-        if (cJSON_IsString(description))
-        {
-            if (cJSON_AddStringToObject(
-                    entry,
-                    "description",
-                    description->valuestring
-                ) == NULL)
-            {
-                cJSON_Delete(entry);
-                cJSON_Delete(root);
-                return NULL;
-            }
-        }
-        else
-        {
-            if (cJSON_AddStringToObject(
-                    entry,
-                    "description",
-                    ""
-                ) == NULL)
-            {
-                cJSON_Delete(entry);
-                cJSON_Delete(root);
-                return NULL;
-            }
-        }
-
-        if (cJSON_IsArray(capabilities))
-            capabilities_copy = cJSON_Duplicate(capabilities, 1);
-        else
-            capabilities_copy = cJSON_CreateArray();
-
-        if (capabilities_copy == NULL)
-        {
-            cJSON_Delete(entry);
-            cJSON_Delete(root);
-            return NULL;
-        }
-
-        if (!cJSON_AddItemToObject(
-                entry,
-                "capabilities",
-                capabilities_copy
-            ))
-        {
-            cJSON_Delete(capabilities_copy);
-            cJSON_Delete(entry);
-            cJSON_Delete(root);
-            return NULL;
-        }
-
-        if (!cJSON_AddItemToObject(
-                servers,
-                server->name,
-                entry
-            ))
-        {
-            cJSON_Delete(entry);
-            cJSON_Delete(root);
-            return NULL;
-        }
-    }
-
-    return root;
-}
-
-
-
-cJSON *mcp_engine_call_tool(
-    const char *tool_name,
-    const cJSON *arguments
-)
-{
-    if (active_engine == NULL || tool_name == NULL)
-        return NULL;
-
-    for (size_t i = 0; i < active_engine->server_count; i++)
-    {
-        MCPServerConfig *server = &active_engine->servers[i];
-
-        if (!server->enabled)
-            continue;
-
-        /* Start the server if it is not running */
-        if (!server->running)
-        {
-            if (mcp_engine_run_server(
-                    active_engine,
-                    server->name
-                ) != 0)
-            {
-                continue;
-            }
-        }
-
-        /* Retrieve the server's available tools */
-        cJSON *tools_response = mcp_request(
-            server,
-            "tools/list",
-            NULL
-        );
-
-        if (tools_response == NULL)
-            continue;
-
-        const cJSON *tools = cJSON_GetObjectItemCaseSensitive(
-            tools_response,
-            "tools"
-        );
-
-        if (!cJSON_IsArray(tools))
-        {
-            cJSON_Delete(tools_response);
-            continue;
-        }
-
-        /* Find the server that owns the requested tool */
-        const cJSON *tool = NULL;
-        int found = 0;
-
-        cJSON_ArrayForEach(tool, tools)
-        {
-            const cJSON *name = cJSON_GetObjectItemCaseSensitive(
-                tool,
-                "name"
-            );
-
-            if (cJSON_IsString(name) &&
-                name->valuestring != NULL &&
-                strcmp(name->valuestring, tool_name) == 0)
-            {
-                found = 1;
-                break;
-            }
-        }
-
-        cJSON_Delete(tools_response);
-
-        if (!found)
-            continue;
-
-        /* Construct tools/call parameters */
-        cJSON *params = cJSON_CreateObject();
-
-        if (params == NULL)
-            return NULL;
-
-        if (cJSON_AddStringToObject(
-                params,
-                "name",
-                tool_name
-            ) == NULL)
-        {
-            cJSON_Delete(params);
-            return NULL;
-        }
-
-        cJSON *tool_arguments = arguments != NULL
-            ? cJSON_Duplicate(arguments, 1)
-            : cJSON_CreateObject();
-
-        if (tool_arguments == NULL)
-        {
-            cJSON_Delete(params);
-            return NULL;
-        }
-
-        if (!cJSON_IsObject(tool_arguments) ||
-            !cJSON_AddItemToObject(
-                params,
-                "arguments",
-                tool_arguments
-            ))
-        {
-            cJSON_Delete(tool_arguments);
-            cJSON_Delete(params);
-            return NULL;
-        }
-
-        /* Execute the MCP tool */
-        cJSON *response = mcp_request(
-            server,
-            "tools/call",
-            params
-        );
-
-        cJSON_Delete(params);
-
-        return response;
-    }
-
-    return NULL;
-}
-
-
-/* ---------------------------------------------------------
- * Cleanup
- * --------------------------------------------------------- */
 
 void mcp_engine_cleanup(MCPEngine *engine)
 {
-    if (engine == NULL)
-        return;
+    mcp_manager_free_servers(active_servers);
 
-    if (active_engine == engine)
-        active_engine = NULL;
+    if (engine != NULL)
+        engine->servers = NULL;
+}
 
-    for (size_t i = 0; i < engine->server_count; i++)
+cJSON *mcp_engine_get_server_info(void)
+{
+    if (active_servers == NULL)
+        return NULL;
+
+    cJSON *info = cJSON_CreateArray();
+
+    for (mcp *server = active_servers; info != NULL && server->name != NULL; server++)
     {
-        MCPServerConfig *server = &engine->servers[i];
+        cJSON *status = mcp_manager_get_status(server->id);
 
-        if (server->running)
-            mcp_engine_stop_server(engine, server->name);
+        if (status == NULL || !cJSON_AddStringToObject(status, "name", server->name))
+        {
+            cJSON_Delete(status);
+            cJSON_Delete(info);
+            return NULL;
+        }
 
-        free(server->name);
-        free(server->transport);
-        free(server->command);
+        cJSON_AddItemToArray(info, status);
     }
 
-    free(engine->servers);
+    return info;
+}
 
-    cJSON_Delete(engine->config_root);
+static mcp *find_server_by_name(const char *name, size_t length)
+{
+    for (mcp *server = active_servers; server != NULL && server->name != NULL; server++)
+    {
+        if (strlen(server->name) == length && memcmp(server->name, name, length) == 0)
+            return server;
+    }
 
-    memset(engine, 0, sizeof(*engine));
+    return NULL;
+}
+
+static bool add_server_prefix(cJSON *tool, const char *server_name)
+{
+    const char *name = get_string(tool, "name");
+
+    if (name == NULL)
+        return false;
+
+    size_t size = strlen(server_name) + strlen(name) + 3;
+    char *full_name = malloc(size);
+
+    if (full_name == NULL)
+        return false;
+
+    snprintf(full_name, size, "%s__%s", server_name, name);
+
+    cJSON *replacement = cJSON_CreateString(full_name);
+
+    free(full_name);
+
+    if (replacement == NULL)
+        return false;
+
+    return cJSON_ReplaceItemInObjectCaseSensitive(tool, "name", replacement);
+}
+
+cJSON *mcp_engine_get_tools(const char *server_name)
+{
+    if (server_name == NULL)
+        return NULL;
+
+    mcp *server = find_server_by_name(server_name, strlen(server_name));
+
+    if (server == NULL)
+        return NULL;
+
+    cJSON *tools = mcp_manager_get_tools(server->id);
+    cJSON *tool = NULL;
+
+    cJSON_ArrayForEach(tool, tools)
+    {
+        if (!add_server_prefix(tool, server->name))
+        {
+            cJSON_Delete(tools);
+            return NULL;
+        }
+    }
+
+    return tools;
+}
+
+tool_result mcp_engine_call_tool(const char *tool_name, const cJSON *arguments)
+{
+    const char *separator = tool_name != NULL ? strstr(tool_name, "__") : NULL;
+
+    if (separator == NULL)
+        return tool_result_failure(TOOL_UNKNOWN,
+                                   "Unknown tool '%s'; MCP tools are named server__tool",
+                                   tool_name != NULL ? tool_name : "");
+
+    mcp *server = find_server_by_name(tool_name, (size_t)(separator - tool_name));
+
+    if (server == NULL)
+        return tool_result_failure(TOOL_UNKNOWN, "No MCP server matches '%s'", tool_name);
+
+    return mcp_manager_execute_tool(server->id, separator + 2, arguments);
 }

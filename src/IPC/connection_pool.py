@@ -1,10 +1,9 @@
-
 import sys
 import json
 import socket
 import struct
 import traceback
-
+from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -14,10 +13,40 @@ from workers.server_handler import ServerHandler
 HOST = "127.0.0.1"
 PORT = 65432
 
+IGNORED_TYPES = {"text_delta"}
+
+
+def _ts():
+    return datetime.now().strftime("%H:%M:%S")
+
+
+def log_packet(direction: str, raw_text: str):
+    """Formats raw incoming/outgoing payloads for easy reading, skipping text_delta events."""
+    arrow = "◀── IN " if direction == "IN" else "──▶ OUT"
+    byte_len = len(raw_text.encode("utf-8"))
+
+    try:
+        parsed = json.loads(raw_text)
+        msg_type = parsed.get("type", "json") if isinstance(parsed, dict) else "json"
+
+        # Skip printing text_delta chunks
+        if isinstance(parsed, dict) and msg_type in IGNORED_TYPES:
+            return
+
+        pretty = json.dumps(parsed, indent=2)
+        print(f"\n[{_ts()}] {arrow} ({byte_len} bytes | type: {msg_type})\n{pretty}", flush=True)
+
+    except json.JSONDecodeError:
+        # Plain text prompt (not JSON)
+        print(f"\n[{_ts()}] {arrow} ({byte_len} bytes | plain text)\n  {raw_text}", flush=True)
+
 
 def send_chunk(conn, data: dict):
-    payload = json.dumps(data).encode("utf-8")
+    raw_str = json.dumps(data)
+    payload = raw_str.encode("utf-8")
     header = struct.pack("!I", len(payload))
+
+    log_packet("OUT", raw_str)
 
     conn.sendall(header + payload)
 
@@ -55,6 +84,8 @@ def handle_client(conn, server):
                 continue
 
             prompt = data.decode("utf-8", errors="replace")
+            log_packet("IN", prompt)
+
             result = server.handle(prompt)
 
             if result is True:
@@ -92,11 +123,33 @@ def handle_client(conn, server):
                                 "Incomplete tool result received"
                             )
 
-                        tool_result = json.loads(data.decode("utf-8"))
+                        raw_tool_data = data.decode("utf-8", errors="replace")
+                        log_packet("IN", raw_tool_data)
+
+                        tool_result = json.loads(raw_tool_data)
 
                         if not isinstance(tool_result, dict):
                             raise ValueError("Invalid tool result format")
 
+                        if tool_result.get("type") == "tool_result_set":
+                            error = tool_result.get("error")
+
+                            if isinstance(error, str):
+                                error = json.loads(error)
+
+                            if error:
+                                tool_result["type"] = "tool_result"
+                                event = result.send(tool_result)
+
+                                if event is None:
+                                    raise RuntimeError(
+                                        "ServerHandler returned None after tool result"
+                                    )
+
+                            else:
+                                event = result.send(tool_result)
+
+                            continue
                         if tool_result.get("type") != "tool_result":
                             raise ValueError("Invalid tool result")
 
@@ -114,7 +167,7 @@ def handle_client(conn, server):
         details = traceback.format_exc()
 
         print(
-            f"\n[IRUS] client exception: {error!r}\n{details}",
+            f"\n[{_ts()}] [IRUS] client exception: {error!r}\n{details}",
             file=sys.stdout,
             flush=True
         )
@@ -140,17 +193,19 @@ def main():
             server_socket.bind((HOST, PORT))
             server_socket.listen()
 
-            print(f"\n[IRUS] listening on {HOST}:{PORT}", flush=True)
+            print(f"\n[{_ts()}] [IRUS] listening on {HOST}:{PORT}", flush=True)
 
             while True:
                 conn, addr = server_socket.accept()
+                print(f"\n[{_ts()}] [IRUS] client connected: {addr[0]}:{addr[1]}", flush=True)
                 handle_client(conn, server_handler)
+                print(f"[{_ts()}] [IRUS] client disconnected: {addr[0]}:{addr[1]}", flush=True)
 
     except OSError as error:
-        print(f"[IRUS] server error: {error}", flush=True)
+        print(f"[{_ts()}] [IRUS] server error: {error}", flush=True)
 
     except KeyboardInterrupt:
-        print("\n[IRUS] shutdown requested.", flush=True)
+        print(f"\n[{_ts()}] [IRUS] shutdown requested.", flush=True)
 
     finally:
         server_handler.shutdown()

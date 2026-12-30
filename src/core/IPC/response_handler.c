@@ -197,7 +197,11 @@ int handle_response(
             return -1;
         }
 
-        cJSON_AddStringToObject(response, "type", "tool_result");
+        if (strcmp(name->valuestring, "get_mcp_tools") == 0)
+            cJSON_AddStringToObject(response, "type", "tool_result_set");
+        else
+            cJSON_AddStringToObject(response, "type", "tool_result");
+        
         cJSON_AddStringToObject(response, "name", name->valuestring);
 
         if (status == 0 && result != NULL)
