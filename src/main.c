@@ -31,6 +31,7 @@ int main(int argc, char *argv[])
 
     int exit_code = EXIT_FAILURE;
 
+    /* Validate configs */
     if (init_config(&config) != 0)
     {
         fprintf(stderr,
@@ -81,12 +82,7 @@ int main(int argc, char *argv[])
         goto cleanup;
     }
 
-    if (irus_server_wait(
-            &server,
-            addr,
-            port,
-            IRUS_SERVER_TIMEOUT
-        ) != 0)
+    if (irus_server_wait(&server, addr, port, IRUS_SERVER_TIMEOUT) != 0)
     {
         fprintf(stderr, "[IRUS] server startup failed.\n");
         goto cleanup;
@@ -102,10 +98,7 @@ int main(int argc, char *argv[])
 
     /* Initialize Model Engine */
 
-    if (initialize_model_engine(
-            config,
-            IRUS_TOOLS_CONFIG
-        ) != 0)
+    if (initialize_model_engine(config, IRUS_TOOLS_CONFIG) != 0)
     {
         fprintf(stderr,
                 "[IRUS] model engine initialization failed.\n");

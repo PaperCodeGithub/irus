@@ -7,7 +7,6 @@
 #include "core/utils/json_parser.h"
 #include "core/IPC/connection_manager.h"
 
-
 static cJSON *load_tools_config(const char *path)
 {
     if (path == NULL)
@@ -79,18 +78,48 @@ int initialize_model_engine(
     if (config == NULL || tools_config_path == NULL)
         return -1;
 
-    const cJSON *model = cJSON_GetObjectItemCaseSensitive(
-        config, "model"
+    // Retrieve model configurations
+    const cJSON *models = cJSON_GetObjectItemCaseSensitive(
+        config, "models"
     );
 
-    if (!cJSON_IsObject(model))
+    if (!cJSON_IsObject(models))
         return -1;
 
+    // Find the active model
+    const cJSON *active_model = NULL;
+
+    cJSON *model = NULL;
+
+    cJSON_ArrayForEach(model, models)
+    {
+        if (!cJSON_IsObject(model))
+            continue;
+
+        const cJSON *active = cJSON_GetObjectItemCaseSensitive(
+            model, "active"
+        );
+
+        if (cJSON_IsTrue(active))
+        {
+            active_model = model;
+            break;
+        }
+    }
+
+    if (active_model == NULL)
+    {
+        fprintf(stderr, "[IRUS] No active model configuration found.\n");
+        return -1;
+    }
+
+    // Load tools configuration
     cJSON *tools = load_tools_config(tools_config_path);
 
     if (tools == NULL)
         return -1;
 
+    // Create initialization event
     cJSON *event = cJSON_CreateObject();
 
     if (event == NULL)
@@ -101,12 +130,16 @@ int initialize_model_engine(
 
     cJSON_AddStringToObject(event, "type", "initialize");
 
-    cJSON_AddItemToObject(
-        event,
-        "model",
-        cJSON_Duplicate(model, 1)
-    );
+    cJSON *model_copy = cJSON_Duplicate(active_model, 1);
 
+    if (model_copy == NULL)
+    {
+        cJSON_Delete(tools);
+        cJSON_Delete(event);
+        return -1;
+    }
+
+    cJSON_AddItemToObject(event, "model", model_copy);
     cJSON_AddItemToObject(event, "tools", tools);
 
     char *json = cJSON_PrintUnformatted(event);

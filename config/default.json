@@ -7,11 +7,21 @@
         "port": 65432
     },
 
-    "model": {
-        "provider": "ollama",
-        "name": "qwen3.5:4b",
-        "think": false,
-        "keep_alive": -1
+    "models": {
+        "ollama": {
+            "provider": "ollama",
+            "name": "qwen3.5:4b",
+            "active": false,
+            "api_key": "",
+            "think": false,
+            "keep_alive": -1
+        },
+        "gemini": {
+            "provider": "google",
+            "name": "gemini-3.5-flash-lite",
+            "active": true,
+            "api_key": ""
+        }
     },
 
     "formatter": {
