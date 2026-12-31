@@ -20,6 +20,15 @@ const char *irus_config_get_version(cJSON *config)
     return version->valuestring;
 }
 
+const char *irus_config_get_input(cJSON *config)
+{
+    cJSON *input = cJSON_GetObjectItemCaseSensitive(config, "input");
+
+    if (!cJSON_IsString(input))
+        return NULL;
+
+    return input->valuestring;
+}
 
 const char *irus_config_get_server_address(cJSON *config)
 {

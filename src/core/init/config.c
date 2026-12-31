@@ -41,8 +41,9 @@ int init_config(cJSON **config_out)
     // Validate application information
     cJSON *name = cJSON_GetObjectItemCaseSensitive(config, "name");
     cJSON *version = cJSON_GetObjectItemCaseSensitive(config, "version");
+    cJSON *input = cJSON_GetObjectItemCaseSensitive(config, "input");
 
-    if (!cJSON_IsString(name) || !cJSON_IsString(version))
+    if (!cJSON_IsString(name) || !cJSON_IsString(version)|| !cJSON_IsString(input))
     {
         printf("[ERROR] Invalid application configuration.\n");
         cJSON_Delete(config);

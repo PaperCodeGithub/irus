@@ -1,9 +1,20 @@
 
 CC = gcc
 
-CFLAGS = -Wall -Wextra -Wpedantic -std=c17 -Isrc
-LDFLAGS = -lcjson
+# Sherpa-ONNX
+SHERPA = $(CURDIR)/voice_model/sherpa-onnx-v1.13.5-linux-x64-shared
 
+# Compiler flags
+CFLAGS = -Wall -Wextra -Wpedantic -std=c17 -Isrc
+CFLAGS += -I$(SHERPA)/include -D_DEFAULT_SOURCE
+
+# Linker flags
+LDFLAGS = -L$(SHERPA)/lib
+LDFLAGS += -Wl,-rpath,$(SHERPA)/lib
+
+LDLIBS = -lcjson -lsherpa-onnx-c-api -lonnxruntime -lasound
+
+# Build
 BUILD_DIR = build
 ENGINE = $(BUILD_DIR)/irus
 
@@ -11,6 +22,7 @@ ENGINE_SOURCES = \
     src/main.c \
     src/core/engine/engine.c \
     src/core/engine/utils/resp_constructor.c \
+    src/core/engine/voice/voice_manager.c \
     src/core/commands/command.c \
     src/core/init/config.c \
     src/core/init/validator.c \
@@ -39,7 +51,7 @@ $(BUILD_DIR):
 	mkdir -p $(BUILD_DIR)
 
 $(ENGINE): $(ENGINE_SOURCES) | $(BUILD_DIR)
-	$(CC) $(CFLAGS) $(ENGINE_SOURCES) -o $(ENGINE) $(LDFLAGS)
+	$(CC) $(CFLAGS) $(ENGINE_SOURCES) -o $@ $(LDFLAGS) $(LDLIBS)
 
 run: $(ENGINE)
 	./$(ENGINE) --start

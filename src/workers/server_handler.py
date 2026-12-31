@@ -39,9 +39,11 @@ class ServerHandler:
         event_type = incoming_event.get("type")
 
         if event_type == "initialize":
+            #print("[IRUS] Received initialization configuration:")
+            # print(json.dumps(incoming_event, indent=4))
+
             if not self.llm_engine.initialize(prompt):
-                traceback.print_stack()
-                raise ValueError("Model Engine initialization failed")
+                raise RuntimeError("LLM Engine initialization failed")
 
             return True
 

@@ -39,13 +39,15 @@ int main(int argc, char *argv[])
         goto cleanup;
     }
 
+    const char *input = irus_config_get_input(config);
+
     /* Validate command */
 
     IRUSCommand command = irus_validate_command(argc, argv);
 
     if (command != IRUS_CMD_START)
     {
-        exit_code = irus_process_command(command);
+        exit_code = irus_process_command(command, input);
         goto cleanup;
     }
 
@@ -107,7 +109,7 @@ int main(int argc, char *argv[])
 
     printf("[IRUS] model engine initialized.\n");
 
-    exit_code = irus_process_command(command);
+    exit_code = irus_process_command(command, input);
 
 cleanup:
 

@@ -71,13 +71,16 @@ class LLMEngine:
 
         elif provider == "google":
             if not api_key.strip():
+                print(
+                    "[IRUS Warning] Google model selected without an API key. "
+                    "Gemini requests will fail due to authentication.",
+                    "Try change the model and restart IRUS",
+                    flush=True
+                )
                 return False
-
+            
             self.do_think = False
             self.keep_alive = -1
-
-        else:
-            return False
 
         self.provider = provider
         self.model = model

@@ -1,17 +1,16 @@
 {
   "servers": {
-    "browser": {
-      "id": "browser",
+    "browsermcp": {
+      "id": "browsermcp",
       "enabled": true,
       "transport": "stdio",
       "command": "npx",
       "args": [
         "-y",
-        "@playwright/mcp@latest",
-        "--headless"
+        "@browsermcp/mcp@latest"
       ],
       "env": {},
-      "description": "Browser automation through Playwright. Allows IRUS to navigate websites, interact with web pages, inspect page content, and perform browser-based tasks.",
+      "description": "Browser automation through BrowserMCP. Allows IRUS to navigate websites, interact with web pages, inspect page content, and perform browser-based tasks.",
       "capabilities": [
         "web browsing",
         "website navigation",
@@ -22,24 +21,22 @@
         "browser automation"
       ]
     },
-    
     "web_search": {
       "id": "web_search",
       "enabled": true,
       "transport": "stdio",
       "command": "npx",
       "args": [
-        "-y", 
+        "-y",
         "tavily-mcp"
       ],
       "env": {},
       "description": "Web search and page content extraction through Tavily.",
       "capabilities": [
-        "web search", 
+        "web search",
         "page content extraction"
       ]
     },
-
     "git": {
       "id": "git",
       "enabled": true,

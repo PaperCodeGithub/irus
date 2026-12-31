@@ -5,7 +5,8 @@
 #include "core/IPC/connection_manager.h"
 
 int irus_process_command(
-    IRUSCommand command
+    IRUSCommand command,
+    const char *input_type
 );
 
 #endif
