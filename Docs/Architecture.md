@@ -2,7 +2,7 @@
 
 ## 1. Target design
 
-![Architecture](docs/architecture.png)
+![Architecture](architecture.png)
 
 The design has two halves: the **Tool-Agent flow** (input, model, tools) and the **Memory flow** (storage and context). The diagram labels the first as C; in the code, its Server Handler and LLM Engine are Python.
 

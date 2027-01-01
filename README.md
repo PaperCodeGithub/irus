@@ -2,9 +2,9 @@
 
 A personal AI agent with a native C runtime and a Python AI backend, connected over local TCP.
 
-![IRUS architecture](docs/architecture.png)
+![IRUS architecture](Docs/architecture.png)
 
-*The diagram shows the target design. See [architecture.md](architecture.md) for what the code does today.*
+*The diagram shows the target design. See [architecture.md](Docs/Architecture.md) for what the code does today.*
 
 ## Features
 
