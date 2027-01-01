@@ -54,4 +54,12 @@ vector_store/
 
 # Local configuration
 config/local.toml
-config/mcp/local.json
+config/mcp/local.jsondata/episodic/
+data/semantic/
+logs/
+build/
+voice_model/
+.venv/
+.env
+*.db
+*.sqlite3
