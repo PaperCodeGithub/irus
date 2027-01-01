@@ -188,6 +188,13 @@ int handle_response(
             &result
         );
 
+        /*fprintf(
+            stderr,
+            "[IRUS] %s returned: %.600s\n",
+            name->valuestring,
+            result != NULL ? result : "no result"
+        );*/
+
         cJSON *response = cJSON_CreateObject();
 
         if (response == NULL)

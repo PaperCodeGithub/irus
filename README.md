@@ -1,399 +1,160 @@
-# IRUS
+# IRUS: Integrated Runtime for Universal Services
 
-**Integrated Runtime for Universal Services**
+A personal AI agent with a native C runtime and a Python AI backend, connected over local TCP.
 
-IRUS is a modular AI runtime designed to provide a foundation for running AI-powered services through a native C application and a Python-based backend.
+![IRUS architecture](docs/architecture.png)
 
-It combines a C runtime, inter-process communication, language model integration, and a persistent conversation memory system to create a lightweight, extensible AI environment.
-
-***Check the system design and architecture by following this guide:*** [Architecture.md](https://github.com/PaperCodeGithub/irus/blob/main/Docs/Architecture.md)
-
----
+*The diagram shows the target design. See [architecture.md](architecture.md) for what the code does today.*
 
 ## Features
 
-- **C Runtime:** Native runtime implementation written in C17.
-- **Python Backend:** Handles AI processing, conversation management, and backend services.
-- **LLM Integration:** Connects to locally running language models through Ollama.
-- **TCP Communication:** Uses socket-based communication between the C runtime and Python backend.
-- **Streaming Responses:** Transfers generated responses incrementally instead of waiting for the complete output.
-- **Conversation Memory:** Maintains conversation context across multiple interactions.
-- **Hot Memory:** Temporarily stores recent messages in memory.
-- **Persistent Storage:** Uses SQLite to persist conversation history.
-- **Background Persistence:** A dedicated PersistenceWorker transfers messages from HotMemory to SQLite.
-
-## Architecture
-
-IRUS separates the native runtime from the AI backend.
-
-```text
-                 IRUS Runtime
-                      |
-                   Engine
-                      |
-               Connection Manager
-                      |
-                 TCP Socket
-                      |
-             Python Connection Pool
-                      |
-                Memory Engine
-                 /          \
-           HotMemory      SQLite
-                 \          /
-              Full Context
-                      |
-                 LLM Engine
-                      |
-                   Ollama
-                      |
-               Streaming Output
-                      |
-                 TCP Socket
-                      |
-                 C Runtime
-                      |
-                  Terminal
-```
-
-### Core Components
-
-| Component | Responsibility |
-|---|---|
-| C Runtime | Main native application and runtime control. |
-| Connection Manager | Handles communication with the Python backend. |
-| Connection Pool | Manages incoming client connections. |
-| Memory Engine | Coordinates conversation memory and persistence. |
-| HotMemory | Holds messages awaiting persistence. |
-| PersistenceWorker | Transfers messages from HotMemory into SQLite. |
-| ConvManager | Handles SQLite conversation operations. |
-| LLM Engine | Communicates with the configured language model. |
-| Formatter | Processes and formats generated output. |
-
-## Conversation Memory
-
-IRUS uses a combination of in-memory storage and SQLite persistence.
-
-### HotMemory
-
-HotMemory stores incoming conversation messages in a thread-safe deque.
-
-It acts as a temporary buffer between conversation processing and database persistence.
-
-### PersistenceWorker
-
-A dedicated background thread handles persistence:
-
-1. Waits for messages in HotMemory.
-2. Picks the oldest message.
-3. Stores the message in SQLite.
-4. Removes the message from HotMemory only after successful persistence.
-
-If persistence fails, the message remains in HotMemory for retry.
-
-### Full Context
-
-The Memory Engine reconstructs conversation context by combining:
-
-- Persisted messages from SQLite.
-- Messages currently held in HotMemory.
-
-The resulting context is maintained in chronological order.
-
-```text
-Full Conversation Context
-          |
-          +---- SQLite History
-          |
-          +---- HotMemory Messages
-```
-
-This design allows conversation processing and database persistence to operate independently while maintaining a consistent conversation history.
-
-## Technology Stack
-
-| Technology | Purpose |
-|---|---|
-| C (C17) | Native runtime |
-| Python | Backend services |
-| TCP Sockets | Inter-process communication |
-| SQLite | Persistent conversation storage |
-| Ollama | Local LLM inference |
-| pthreads / Python threading | Concurrent background operations |
-
-## Project Structure
-
-```text
-IRUS
-├── build
-│   └── irus
-├── CMakeLists.txt
-├── config
-│   └── default.json
-├── logs
-│   ├── main.log
-│   └── server.log
-├── Makefile
-├── README.md
-├── src
-│   ├── core
-│   │   ├── commands
-│   │   │   ├── command.c
-│   │   │   └── command.h
-│   │   ├── engine
-│   │   │   ├── engine.c
-│   │   │   └── engine.h
-│   │   ├── init
-│   │   │   ├── config.c
-│   │   │   ├── config.h
-│   │   │   ├── data_retrieval.c
-│   │   │   ├── data_retrieval.h
-│   │   │   ├── validator.c
-│   │   │   └── validator.h
-│   │   ├── IPC
-│   │   │   ├── connection_manager.c
-│   │   │   ├── connection_manager.h
-│   │   │   └── server
-│   │   │       ├── server_launcher.c
-│   │   │       └── server_launcher.h
-│   │   └── utils
-│   │       ├── formatter.c
-│   │       ├── formatter_config.h
-│   │       ├── formatter.h
-│   │       ├── json_parser.c
-│   │       ├── json_parser.h
-│   │       ├── logger.c
-│   │       └── logger.h
-│   ├── interface
-│   │   ├── cli.c
-│   │   └── slide.c
-│   ├── IPC
-│   │   ├── connection_pool.py
-│   │   └── model
-│   │       ├── llm_con.py
-│   │       └── __pycache__
-│   │           └── llm_con.cpython-313.pyc
-│   ├── main.c
-│   └── memory
-│       ├── hot_memory.py
-│       ├── __init__.py
-│       ├── memory_engine.py
-│       ├── persistence_worker.py
-│       ├── __pycache__
-│       │   ├── hot_memory.cpython-313.pyc
-│       │   ├── __init__.cpython-313.pyc
-│       │   ├── memory_engine.cpython-313.pyc
-│       │   └── persistence_worker.cpython-313.pyc
-│       └── utils
-│           ├── conv_manager.py
-│           └── __pycache__
-│               └── conv_manager.cpython-313.pyc
-└── tests
-    ├── test_hot_memory.py
-    └── unit
-        ├── __pycache__
-        │   ├── test_persistence.cpython-313.pyc
-        │   └── test_persistence.cpython-313-pytest-9.0.2.pyc
-        └── test_persistence.py
-
-23 directories, 48 files
-
-```
-
-*The structure above represents the current architectural organization; individual files and directories may evolve during development.*
+- Text input, or offline English push-to-talk voice input (hold **Right Ctrl**)
+- Streaming replies with Markdown formatting in the terminal
+- Ollama (local) or Google Gemini models
+- Built-in tools: current time, shell commands, skill loading, MCP discovery
+- MCP servers over stdio, started when first needed
+- Episodic (SQLite), semantic (ChromaDB) and procedural (Markdown) memory
 
 ## Requirements
 
-- Linux environment
-- GCC with C17 support
-- GNU Make
-- Python 3
-- Ollama
-- A locally available Ollama model
-- Python dependencies required by the backend
+- Linux, a C17 compiler and CMake 3.16+
+- Libraries: cJSON, ALSA, sherpa-onnx (C API)
+- Python 3.10+ with `ollama`, `chromadb`, `google-genai`, `python-dotenv`
+- Ollama with `qwen3.5:4b`. The Memory Agent uses it even when Gemini is the chat model.
 
-### Setup and Installation
-
-Follow these steps to build and run IRUS on Linux.
-
-### 1. Clone the Repository
+## Setup
 
 ```bash
-git clone <repository-url>
-cd IRUS
-```
-
-### 2. Install System Dependencies
-
-Install GCC, Make, Python, and Git.
-
-**Ubuntu / Debian:**
-
-```bash
-sudo apt update
-sudo apt install build-essential python3 python3-pip python3-venv git
-```
-
-### 3. Set Up the Python Environment
-
-Create and activate a virtual environment:
-
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-```
-
-Install the Python dependencies:
-
-```bash
+python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
+ollama pull qwen3.5:4b
+
+# sherpa-onnx C library and header (one way to get them)
+pip install sherpa-onnx
+SHERPA=$(python -c "import sherpa_onnx, os; print(os.path.dirname(sherpa_onnx.__file__))")
+
+cmake -S . -B build -DSHERPA_ONNX_ROOT="$SHERPA"
+cmake --build build -j
 ```
 
-### 4. Install and Configure Ollama
+On Debian-based systems: `sudo apt install build-essential cmake libcjson-dev libasound2-dev`. Keep the virtual environment active when running, because IRUS starts the server with `python3`.
 
-Install Ollama from its official website:
+### `config/default.json`
 
-https://ollama.com/
-
-Start the Ollama service:
-
-```bash
-ollama serve
+```json
+{
+  "name": "IRUS",
+  "version": "0.1.0",
+  "input": "text",
+  "server": { "address": "127.0.0.1", "port": 65432 },
+  "models": {
+    "ollama": { "provider": "ollama", "name": "qwen3.5:4b", "active": true,
+                "api_key": "", "think": false, "keep_alive": -1 },
+    "gemini": { "provider": "google", "name": "<gemini-model>", "active": false,
+                "api_key": "<key>" }
+  }
+}
 ```
 
-Open another terminal and download the model you intend to use:
+Exactly one model must be active. Any `input` value other than `"text"` enables voice. The Python server currently always listens on `127.0.0.1:65432`, so keep those values. Do not commit API keys.
 
-```bash
-ollama pull gemma3
-```
+### `config/mcp/mcp.json`
 
-Make sure the model name in your IRUS configuration matches the model you downloaded.
+Lists your MCP servers. See [Add a custom MCP server](#add-a-custom-mcp-server).
 
-### 5. Configure IRUS
+### Other files
 
-Before launching, configure the required runtime and backend settings.
+- `config/tools.json`: JSON array of tool schemas sent to the model
+- `data/procedural_memory/MODEL.md`: instructions included in every prompt
+- `data/procedural_memory/<skill>/SKILL.md`: loaded on demand with `load_skill`
 
-Ensure that:
-- The Python interpreter points to the intended Python environment.
-- The backend connection settings match the C runtime.
-- The Ollama host and model are configured correctly.
-- The conversation database path is valid.
-- Required configuration files are present.
+Voice also needs the model in `voice_model/` and the correct keyboard device. Both paths are set in `src/core/engine/engine.c`. Your user needs read access to the input device.
 
-### 6. Build IRUS
+## Run
 
-From the project root, run:
-
-```bash
-make
-```
-
-To rebuild from scratch:
-
-```bash
-make clean
-make
-```
-
-### 7. Launch IRUS
-
-Start the runtime:
+From the repository root:
 
 ```bash
 ./build/irus --start
 ```
 
-The startup process performs the following operations:
+Type `/exit` (or say "exit") to quit. Add `/think` to a prompt to enable thinking for that turn (Ollama).
 
-1. Loads and validates the runtime configuration.
-2. Launches the Python connection pool as a separate process.
-3. Starts the backend TCP server.
-4. Initializes the conversation memory engine.
-5. Starts the background persistence worker.
-6. Waits for the backend to become ready.
-7. Establishes the C-to-Python connection.
-8. Starts accepting terminal input.
+## Add a custom MCP server
 
-Once initialization succeeds, the terminal becomes ready for interaction.
+Add an entry under `servers` in `config/mcp/mcp.json`, then restart IRUS. No code changes are needed.
 
-### 8. Interact with IRUS
-
-You can now enter prompts directly into the terminal:
-
-```text
->> Hey!
-Hello! How can I help you?
-
->> My name is Aritra.
-Nice to meet you, Aritra!
-
->> What is my name?
-Your name is Aritra.
+```json
+{
+  "servers": {
+    "filesystem": {
+      "id": "fs",
+      "description": "Read, write and list files in my projects folder",
+      "transport": "stdio",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "/path/to/folder"],
+      "enabled": true
+    },
+    "my-server": {
+      "id": "my-server",
+      "description": "What this server does and when to use it",
+      "transport": "stdio",
+      "command": "python3",
+      "args": ["/path/to/server.py"],
+      "env": { "API_KEY": "<key>" },
+      "enabled": true
+    }
+  }
+}
 ```
 
-Responses are streamed from the Python backend to the C runtime.
-
-### 9. Stop IRUS
-
-Use the runtime's supported shutdown mechanism or terminate it with `Ctrl+C`.
-
-The backend should shut down its memory persistence worker and close its database connection cleanly.
-
----
-
-## Runtime Services
-
-IRUS currently uses the following local services:
-
-| Service | Address | Purpose |
+| Field | Required | Notes |
 |---|---|---|
-| Backend TCP server | `127.0.0.1:65432` | C-to-Python communication |
-| Memory monitor | `127.0.0.1:65433` | HotMemory inspection during development |
-| Ollama | `127.0.0.1:11434` | Local LLM inference |
+| Entry name | Yes | No `__`, and must not end in `_`. Tools appear as `name__tool`. |
+| `id` | Yes | Unique |
+| `description` | Yes | The model uses it to choose a server |
+| `transport` | Yes | Only `stdio` works |
+| `command` | Yes | Program that starts the server |
+| `args`, `env` | No | String values only |
+| `enabled` | No | Must be `true` to use the server |
 
-The Memory Monitor is a development/debugging service and is not required for normal conversation processing.
+One invalid entry stops IRUS from starting. MCP tools run **without asking for approval**, so add only servers you trust.
 
-## Troubleshooting
+## Add a skill
 
-**Backend connection failed**
-- Check whether the Python backend started successfully.
-- Verify the configured host and port.
-- Ensure the ports are not occupied by other processes.
+A skill is a set of instructions that the model loads only when needed.
 
-**Model unavailable**
-- Check whether Ollama is running.
-- Verify that the configured model has been downloaded.
-- Check the model name used by the backend.
+1. Create a folder named after the skill. Use only letters, digits, `-` and `_`.
 
-**Python module not found**
-- Activate the virtual environment.
-- Install dependencies from `requirements.txt`.
-- Verify the Python interpreter configured in the runtime.
+   ```bash
+   mkdir -p data/procedural_memory/git-commit
+   ```
 
-**Conversation history missing**
-- Verify the database path used by MemoryEngine and PersistenceWorker.
-- Ensure both components use the same database and table.
-- Check the persistence worker logs for SQLite errors.
+2. Write the instructions in `SKILL.md` inside it (`data/procedural_memory/git-commit/SKILL.md`):
 
-## Development Status
+   ```markdown
+   # Git commit
 
-IRUS is under active development.
+   1. Run `git status` and `git diff --staged`.
+   2. Write a subject line under 50 characters, in the imperative mood.
+   3. Show me the message and wait for my approval before committing.
+   ```
 
-Current development focuses on:
+3. Register it in `data/procedural_memory/MODEL.md`. The name must match the folder exactly.
 
-- Runtime and backend integration.
-- Reliable TCP communication.
-- Conversation memory management.
-- Background database persistence.
-- LLM integration and response streaming.
-- Output formatting.
+   ```markdown
+   ## Skills
 
-## Vision
+   When a request matches a skill below, call `load_skill` with its name and follow the instructions.
 
-IRUS aims to evolve into a modular runtime capable of hosting and coordinating different AI-powered services.
+   - `git-commit`: use when I ask to commit changes or write a commit message.
+   ```
 
-The long-term goal is to establish a flexible foundation where AI models, memory systems, communication interfaces, and other services can operate together within a unified runtime proactive environment.
+4. Restart IRUS, because `MODEL.md` is read at startup. Later edits to `SKILL.md` apply the next time the skill is loaded.
 
----
+The model only knows about skills listed in `MODEL.md`, so make each description say **when** to use the skill. `load_skill` must also be listed in `config/tools.json`, as must `discover_mcp` and `get_mcp_tools` for MCP.
 
-**IRUS — Integrated Runtime for Universal Services.**
+## Known limitations
+
+- **The shell approval check is not a sandbox and can be bypassed.** MCP tools run without approval. Use only with trusted servers and non-critical data.
+- Messages still waiting to be saved can be lost on exit.

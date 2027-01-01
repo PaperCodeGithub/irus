@@ -1,25 +1,14 @@
 {
   "servers": {
-    "browsermcp": {
-      "id": "browsermcp",
+    "browser": {
+      "id": "browser",
       "enabled": true,
       "transport": "stdio",
       "command": "npx",
-      "args": [
-        "-y",
-        "@browsermcp/mcp@latest"
-      ],
+      "args": ["-y", "@playwright/mcp@latest", "--extension"],
       "env": {},
-      "description": "Browser automation through BrowserMCP. Allows IRUS to navigate websites, interact with web pages, inspect page content, and perform browser-based tasks.",
-      "capabilities": [
-        "web browsing",
-        "website navigation",
-        "page interaction",
-        "clicking and typing",
-        "form interaction",
-        "page content inspection",
-        "browser automation"
-      ]
+      "description": "Browser automation in the user's own Chrome, including managing tabs.",
+      "capabilities": ["web browsing", "tab management", "page interaction", "page content inspection"]
     },
     "web_search": {
       "id": "web_search",

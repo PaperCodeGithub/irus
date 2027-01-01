@@ -17,7 +17,7 @@ class LLMEngine:
 
         self.do_think = False
         self.keep_alive = -1
-        self.thinking_level = "LOW"
+        self.thinking_level = "MINIMAL"
 
         self.tools = []
 

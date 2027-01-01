@@ -28,18 +28,7 @@
           }
       }
   },
-  {
-      "type": "function",
-      "function": {
-          "name": "discover_mcp",
-          "description": "Discover all available MCP servers in IRUS and understand their capabilities. Use this when a task may require an MCP server.",
-          "parameters": {
-              "type": "object",
-              "properties": {},
-              "required": []
-          }
-      }
-  },
+
   {
       "type": "function",
       "function": {

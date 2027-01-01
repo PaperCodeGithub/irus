@@ -1,7 +1,7 @@
 {
     "name": "IRUS",
     "version": "0.1.0",
-    "input": "text",
+    "input": "voice",
     "server": {
         "address": "127.0.0.1",
         "port": 65432
